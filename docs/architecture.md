@@ -72,10 +72,10 @@ Python and Julia implementations are compared on the same data. {doc}`validation
 
 | Metric | Value |
 |--------|-------|
-| Python LOC | 54,363 |
-| Julia LOC | 43,576 |
-| Total LOC | 97,939 |
+| Python LOC | 54,333 |
+| Julia LOC | 43,566 |
+| Total LOC | 97,899 |
 | Method families | 25 |
-| Python test functions | 4,209 |
-| Julia assertions | 5,213 |
+| Python test functions | 4,223 |
+| Julia assertions | 5,225 |
 | Test coverage | 84%+ |

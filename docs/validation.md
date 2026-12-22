@@ -48,7 +48,7 @@ def test_did_coverage():
 
 The Python and Julia implementations are compared on the same data. The tolerance depends on the comparison: a relative 1e-10 in some, 1% to 30% in most, up to 50% in a few.
 
-**State** (December 2026): of 341 comparison tests 223 pass, 115 fail and 3 are skipped; [#14](https://github.com/brandon-behring/causal_inference_mastery/issues/14) lists the causes. No workflow runs them.
+**State** (December 2026): of 344 comparison tests 230 pass, 111 fail and 3 are skipped; [#14](https://github.com/brandon-behring/causal_inference_mastery/issues/14) lists the causes. No workflow runs them.
 
 ## Layer 5: R Triangulation
 
@@ -81,11 +81,11 @@ def test_golden_reference():
 
 | Metric | Target | Current |
 |--------|--------|---------|
-| Test functions | — | 4,209 |
-| Julia assertions | — | 5,213 |
+| Test functions | — | 4,223 |
+| Julia assertions | — | 5,225 |
 | Coverage | ≥ 84% | 84.8% |
 | Monte Carlo tests that pass | 227 | 205 |
-| Python–Julia comparisons that pass | 341 | 223 |
+| Python–Julia comparisons that pass | 344 | 230 |
 | Known bugs | 0 | [open issues](https://github.com/brandon-behring/causal_inference_mastery/issues?q=is%3Aissue+is%3Aopen+label%3Atracked) |
 
 ## Test Markers

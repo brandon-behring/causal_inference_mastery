@@ -27,7 +27,7 @@ Known-answer → Adversarial → Monte Carlo → Cross-language → R triangulat
 :link: architecture
 :link-type: doc
 
-54K Python + 44K Julia, 4,209 test functions, 84%+ coverage.
+54K Python + 44K Julia, 4,223 test functions, 84%+ coverage.
 :::
 ::::
 

@@ -1,6 +1,6 @@
 # Repository Metrics
 
-**Generated**: 2026-12-22 09:31
+**Generated**: 2026-12-22 10:56
 **Generator**: `scripts/update_metrics.py`
 
 ---
@@ -9,10 +9,10 @@
 
 | Metric | Count |
 |--------|-------|
-| Python test functions (`def test_*`) | 4,209 |
-| Julia test assertions (`@test`) | 5,213 |
-| Total test assertions | 9,422 |
-| Pytest collected (actual runnable) | 4,350 |
+| Python test functions (`def test_*`) | 4,223 |
+| Julia test assertions (`@test`) | 5,225 |
+| Total test assertions | 9,448 |
+| Pytest collected (actual runnable) | 4,389 |
 | Collection errors | 0 |
 
 ---
@@ -21,9 +21,9 @@
 
 | Language | Directory | Lines (non-empty) |
 |----------|-----------|-------------------|
-| Python | `src/` | 54,363 |
-| Julia | `julia/src/` | 43,576 |
-| **Total** | | **97,939** |
+| Python | `src/` | 54,333 |
+| Julia | `julia/src/` | 43,566 |
+| **Total** | | **97,899** |
 
 ---
 

@@ -30,11 +30,11 @@ Dual-language (Python + Julia) implementations of 25 causal inference method fam
 
 | Metric | Value |
 |--------|-------|
-| Python source lines | 54,363 |
-| Julia source lines | 43,576 |
-| **Total source lines** | **97,939** |
-| Python test functions | 4,209 |
-| Julia test assertions | 5,213 |
+| Python source lines | 54,333 |
+| Julia source lines | 43,566 |
+| **Total source lines** | **97,899** |
+| Python test functions | 4,223 |
+| Julia test assertions | 5,225 |
 | Method families | 25 |
 | Known bugs | [open issues](https://github.com/brandon-behring/causal_inference_mastery/issues?q=is%3Aissue+is%3Aopen+label%3Atracked) |
 
@@ -192,7 +192,7 @@ causal_inference_mastery/
 | 1 | Known-Answer | Hand-calculated expected values | ✅ VERIFIED |
 | 2 | Adversarial | Edge cases, boundary conditions | ✅ VERIFIED |
 | 3 | Monte Carlo | 500-5000 run simulations | ⚠️ PARTIAL (205 of 227 tests pass, [#14](https://github.com/brandon-behring/causal_inference_mastery/issues/14)) |
-| 4 | Cross-Language | Python ↔ Julia parity | ⚠️ PARTIAL (223 of 341 tests pass, [#14](https://github.com/brandon-behring/causal_inference_mastery/issues/14)) |
+| 4 | Cross-Language | Python ↔ Julia parity | ⚠️ PARTIAL (230 of 344 tests pass, [#14](https://github.com/brandon-behring/causal_inference_mastery/issues/14)) |
 | 5 | R Triangulation | External reference | ⚠️ PARTIAL (10/25 families) |
 | 6 | Golden Reference | Frozen JSON results | ✅ ACTIVE (35 tests) |
 
