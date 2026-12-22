@@ -3,11 +3,10 @@
 [![CI](https://github.com/brandon-behring/causal_inference_mastery/actions/workflows/ci.yml/badge.svg)](https://github.com/brandon-behring/causal_inference_mastery/actions/workflows/ci.yml)
 [![Full Tests](https://github.com/brandon-behring/causal_inference_mastery/actions/workflows/full-test.yml/badge.svg)](https://github.com/brandon-behring/causal_inference_mastery/actions/workflows/full-test.yml)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
-[![Coverage 90%+](https://img.shields.io/badge/coverage-90%25+-brightgreen.svg)](tests/)
+[![Coverage 84%+](https://img.shields.io/badge/coverage-84%25+-brightgreen.svg)](tests/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests: 8,975](https://img.shields.io/badge/tests-8%2C975-brightgreen.svg)](tests/)
 
-**98,000+ lines of production-quality causal inference code** in Python and Julia, with 6-layer validation and a companion textbook.
+**97,000+ lines of production-quality causal inference code** in Python and Julia, with 6-layer validation and a companion textbook.
 
 ---
 
@@ -27,26 +26,25 @@
 
 ## Overview
 
-Dual-language (Python + Julia) implementations of 25 causal inference method families, built from first principles. Cross-language validation ensures correctness to 10 decimal places.
+Dual-language (Python + Julia) implementations of 25 causal inference method families, built from first principles.
 
 | Metric | Value |
 |--------|-------|
-| Python source lines | 54,727 |
-| Julia source lines | 43,699 |
-| **Total source lines** | **98,426** |
-| Python test functions | 3,854 |
-| Julia test assertions | 5,121 |
-| **Total test assertions** | **8,975** |
+| Python source lines | 54,363 |
+| Julia source lines | 43,576 |
+| **Total source lines** | **97,939** |
+| Python test functions | 4,209 |
+| Julia test assertions | 5,213 |
 | Method families | 25 |
-| Known bugs outstanding | 0 |
+| Known bugs | [open issues](https://github.com/brandon-behring/causal_inference_mastery/issues?q=is%3Aissue+is%3Aopen+label%3Atracked) |
 
 ### Design Principles
 
 1. **Test-First Development** — All tests written before implementation
 2. **Known-Answer Validation** — Hand-calculated expected values
 3. **Monte Carlo Validation** — 500-5000 run simulations confirm statistical properties
-4. **Cross-Language Validation** — Python and Julia must agree to 10 decimal places
-5. **Research-Grade Quality** — 90%+ test coverage, rigorous documentation
+4. **Cross-Language Validation** — Python and Julia are compared on the same data
+5. **Research-Grade Quality** — 84%+ test coverage, rigorous documentation
 
 ---
 
@@ -59,12 +57,12 @@ cd causal_inference_mastery
 # Python
 python -m venv venv && source venv/bin/activate
 pip install -e ".[dev]"
-pytest tests/
+pytest tests/ -n auto -m "not slow and not monte_carlo"  # without the long simulations
 
 # Julia
 cd julia/
 julia --project -e "using Pkg; Pkg.instantiate()"
-julia --project test/runtests.jl
+julia --project test/runtests.jl  # some of these tests fail: issue 14
 ```
 
 ---
@@ -72,35 +70,46 @@ julia --project test/runtests.jl
 ## Example: Difference-in-Differences
 
 ```python
-from causal_inference.did import DifferenceInDifferences
+import numpy as np
+from causal_inference.did import did_2x2
 
-# Classic 2x2 DiD
-did = DifferenceInDifferences()
-result = did.estimate(
-    y_treat_post=8.5, y_treat_pre=5.0,
-    y_ctrl_post=6.0, y_ctrl_pre=4.5
-)
-print(f"ATT: {result.att:.2f}")      # ATT: 2.00
-print(f"SE:  {result.se:.3f}")       # SE:  0.354
-print(f"p:   {result.p_value:.4f}")  # p:   0.0001
+# 100 units, each observed before and after. Half of them are treated; the true effect is 2.
+rng = np.random.default_rng(0)
+unit = np.repeat(np.arange(100), 2)
+post = np.tile([0, 1], 100)
+treated = (unit < 50).astype(int)
+y = 5 + post + 2 * treated * post + rng.normal(size=100)[unit] + rng.normal(size=200)
 
-# Staggered adoption (Callaway-Sant'Anna)
-from causal_inference.did import CallawaySantAnna
-cs = CallawaySantAnna()
-cs_result = cs.estimate(data, y="outcome", g="cohort", t="period", id="unit")
-cs_result.event_study_plot()  # Dynamic treatment effects
+result = did_2x2(y, treated, post, unit)
+print(f"Effect: {result['estimate']:.2f}")
+print(f"95% interval: {result['ci_lower']:.2f} to {result['ci_upper']:.2f}")
 ```
 
-**Output:**
+```text
+Effect: 1.73
+95% interval: 1.18 to 2.28
 ```
-Difference-in-Differences Estimation
-=====================================
-ATT (Average Treatment on Treated): 2.00
-Standard Error:                      0.354
-95% CI:                             [1.31, 2.69]
-p-value:                            0.0001 ***
 
-Parallel trends test: PASS (p=0.847)
+Staggered adoption, with the estimator of Callaway and Sant'Anna:
+
+```python
+import numpy as np
+from causal_inference.did import callaway_santanna_ate, create_staggered_data
+
+# 90 units over 6 periods: treated from period 2, from period 4 or never. The true effect is 2.
+rng = np.random.default_rng(0)
+unit, time = np.repeat(np.arange(90), 6), np.tile(np.arange(6), 90)
+start = np.repeat([2, 4, np.inf], 30)
+treated = time >= start[unit]
+y = 0.5 * time + 2 * treated + rng.normal(size=540)
+
+data = create_staggered_data(y, treated.astype(int), time, unit, start)
+result = callaway_santanna_ate(data, random_state=0)
+print(f"Effect: {result['att']:.2f}")
+```
+
+```text
+Effect: 2.21
 ```
 
 ---
@@ -139,7 +148,7 @@ See `julia/src/` for implementations and `julia/test/` for validation.
 
 ```
 causal_inference_mastery/
-├── src/causal_inference/          # Python modules (54,727 lines)
+├── src/causal_inference/          # Python modules
 │   ├── rct/                       # RCT estimators
 │   ├── observational/             # IPW, DR, outcome regression
 │   ├── psm/                       # Propensity score matching
@@ -150,10 +159,10 @@ causal_inference_mastery/
 │   ├── cate/                      # Treatment effect heterogeneity
 │   ├── timeseries/                # VAR, SVAR, IRF, Granger
 │   └── [15 more families...]      # See docs/METRICS_CURRENT.md
-├── julia/                         # Julia implementation (43,699 lines)
+├── julia/                         # Julia implementation
 │   ├── src/                       # Julia modules
-│   └── test/                      # Julia tests (5,121 assertions)
-├── tests/                         # Python test suite (3,854 tests)
+│   └── test/                      # Julia tests
+├── tests/                         # Python test suite
 │   ├── test_*/                    # Method-specific tests
 │   └── validation/                # 4-layer validation
 │       ├── monte_carlo/           # Statistical simulations
@@ -161,7 +170,7 @@ causal_inference_mastery/
 │       ├── cross_language/        # Python ↔ Julia parity
 │       └── audit/                 # Bug exposure tests
 ├── docs/                          # Documentation (70+ files)
-│   ├── KNOWN_BUGS.md              # Bug tracking (0 outstanding)
+│   ├── KNOWN_BUGS.md              # Bug tracking
 │   ├── METRICS_CURRENT.md         # Verified metrics
 │   ├── METHODOLOGICAL_CONCERNS.md # Implementation notes
 │   └── plans/                     # Session plans
@@ -178,32 +187,32 @@ causal_inference_mastery/
 
 ## Validation Architecture (6 Layers)
 
-| Layer | Purpose | Status |
-|-------|---------|--------|
+| Layer | Name | Purpose | Status |
+|-------|------|---------|--------|
 | 1 | Known-Answer | Hand-calculated expected values | ✅ VERIFIED |
 | 2 | Adversarial | Edge cases, boundary conditions | ✅ VERIFIED |
-| 3 | Monte Carlo | 500-5000 run simulations | ✅ VERIFIED |
-| 4 | Cross-Language | Python ↔ Julia parity (25/25 families) | ✅ VERIFIED |
+| 3 | Monte Carlo | 500-5000 run simulations | ⚠️ PARTIAL (205 of 227 tests pass, [#14](https://github.com/brandon-behring/causal_inference_mastery/issues/14)) |
+| 4 | Cross-Language | Python ↔ Julia parity | ⚠️ PARTIAL (223 of 341 tests pass, [#14](https://github.com/brandon-behring/causal_inference_mastery/issues/14)) |
 | 5 | R Triangulation | External reference | ⚠️ PARTIAL (10/25 families) |
-| 6 | Golden Reference | Frozen JSON results | ✅ ACTIVE (11 tests) |
+| 6 | Golden Reference | Frozen JSON results | ✅ ACTIVE (35 tests) |
 
 ---
 
 ## Quality Standards
 
 ### Test Coverage
-- Modules: **90%+** (enforced by pytest)
+- Modules: **84%+** (enforced by the Full Test Suite)
 - Collection errors: **0**
 
 ### Validation Requirements
 
 Before any method is considered complete:
-- [x] All Python tests pass
-- [x] All Julia tests pass
-- [x] Known-answer validation passes
-- [x] Monte Carlo: bias within method-specific thresholds
-- [x] Monte Carlo: coverage 93-97%
-- [x] Cross-language agreement (rtol < 1e-10)
+- All Python tests pass
+- All Julia tests pass
+- Known-answer validation passes
+- Monte Carlo: bias within method-specific thresholds
+- Monte Carlo: coverage 93-97%
+- Cross-language agreement (rtol < 1e-10)
 
 ---
 
@@ -223,10 +232,9 @@ Before any method is considered complete:
 
 ```bash
 # Run quality checks
-black src/ tests/
-ruff src/ tests/
-mypy src/
-pytest tests/
+pre-commit run ruff-format --all-files
+pre-commit run ruff-check --all-files
+pytest tests/ -n auto -m "not slow and not monte_carlo"
 
 # Commit
 git add .
