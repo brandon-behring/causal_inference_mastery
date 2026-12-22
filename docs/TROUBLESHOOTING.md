@@ -284,11 +284,11 @@ pytest tests/ --cov=src/causal_inference --cov-report=term-missing
 # Check Julia module loads
 julia --project -e "using CausalEstimators; println(\"OK\")"
 
-# Run Python type checking
-mypy src/causal_inference/
+# Run Python type checking (does not pass yet)
+pre-commit run mypy --hook-stage manual --all-files
 
 # Check for linting issues
-ruff src/ tests/
+pre-commit run ruff-check --all-files
 ```
 
 ---

@@ -3744,7 +3744,7 @@ def julia_shift_share_iv(
     Y_jl = Float64.({Y_list})
     D_jl = Float64.({D_list})
     shocks_jl = Float64.({shocks_list})
-    shares_jl = Float64.(vcat([reshape({row}, 1, :) for row in {shares_rows}]...))
+    shares_jl = Float64.(vcat([reshape(row, 1, :) for row in {shares_rows}]...))
     X_jl = {x_code}
 
     result = shift_share_iv(Y_jl, D_jl, shares_jl, shocks_jl;
@@ -4004,61 +4004,6 @@ def _format_cace_result(
         "n": int(result.n),
         "method": str(result.method),
     }
-
-
-def julia_cace_em(
-    outcome: np.ndarray,
-    treatment: np.ndarray,
-    instrument: np.ndarray,
-    max_iter: int = 100,
-    tol: float = 1e-6,
-    alpha: float = 0.05,
-) -> Dict[str, Union[float, int, Dict[str, float]]]:
-    """
-    Call Julia cace_em via juliacall.
-
-    Parameters
-    ----------
-    outcome : np.ndarray
-        Outcome variable (n,).
-    treatment : np.ndarray
-        Treatment received (n,), binary.
-    instrument : np.ndarray
-        Instrument/assignment (n,), binary.
-    max_iter : int, default=100
-        Maximum EM iterations.
-    tol : float, default=1e-6
-        Convergence tolerance.
-    alpha : float, default=0.05
-        Significance level.
-
-    Returns
-    -------
-    dict
-        Julia result with cace, se, ci_lower, ci_upper, strata_proportions, etc.
-    """
-    if not JULIA_AVAILABLE:
-        raise RuntimeError("Julia not available. Install juliacall.")
-
-    # Convert to Julia-compatible types
-    jl_outcome = jl.collect(outcome.astype(np.float64))
-    jl_treatment = jl.collect(treatment.astype(bool))
-    jl_instrument = jl.collect(instrument.astype(bool))
-
-    # Call convenience function
-    result = jl.cace_em(
-        jl_outcome, jl_treatment, jl_instrument, max_iter=max_iter, tol=tol, alpha=alpha
-    )
-
-    # Extract strata proportions
-    strata_props = {
-        "compliers": float(result.strata_proportions.compliers),
-        "always_takers": float(result.strata_proportions.always_takers),
-        "never_takers": float(result.strata_proportions.never_takers),
-        "compliers_se": float(result.strata_proportions.compliers_se),
-    }
-
-    return _format_cace_result(result, strata_props)
 
 
 def julia_cace_bayesian(

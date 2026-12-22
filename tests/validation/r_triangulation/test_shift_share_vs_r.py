@@ -28,15 +28,7 @@ _ci_shift_share = pytest.importorskip(
 ShiftShareIV = _ci_shift_share.ShiftShareIV
 shift_share_iv = _ci_shift_share.shift_share_iv
 
-# Import DGP from test_shift_share
-import sys
-from pathlib import Path
-
-test_ss_path = Path(__file__).parent.parent.parent / "test_shift_share"
-if str(test_ss_path) not in sys.path:
-    sys.path.insert(0, str(test_ss_path))
-
-from conftest import generate_shift_share_data
+from tests.test_shift_share.conftest import generate_shift_share_data
 
 
 # =============================================================================

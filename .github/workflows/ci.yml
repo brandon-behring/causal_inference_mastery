@@ -19,14 +19,15 @@ jobs:
           python-version: '3.11'
           cache: 'pip'
 
-      - name: Install linting tools
-        run: pip install ruff mypy numpy pandas-stubs
+      # The hooks of .pre-commit-config.yaml, which fix the version of Ruff
+      - name: Install pre-commit
+        run: pip install pre-commit
 
       - name: Check formatting with Ruff
-        run: ruff format --check --line-length=100 src/ tests/
+        run: pre-commit run ruff-format --all-files --show-diff-on-failure
 
       - name: Lint with Ruff
-        run: ruff check src/ tests/
+        run: pre-commit run ruff-check --all-files --show-diff-on-failure
 
   collect:
     name: Test Collection Check
@@ -47,19 +48,11 @@ jobs:
       - name: Verify test collection (catch import errors)
         run: |
           # This catches broken imports, syntax errors, and fixture issues
-          # before running any tests. Fails fast on collection errors.
-          # Note: ignore dirs requiring optional deps (torch, R, Julia)
-          pytest tests/ --collect-only -q \
+          # before running any tests: pytest fails if it cannot collect a file.
+          # Note: ignore dirs requiring R and Julia
+          pytest tests/ --collect-only -q --no-cov \
             --ignore=tests/validation/r_triangulation \
-            --ignore=tests/validation/cross_language \
-            --ignore=tests/validation/adversarial \
-            --ignore=tests/validation/monte_carlo/test_monte_carlo_cate.py \
-            --ignore=tests/test_cate \
-            2>&1 | tee collection.log
-          if grep -Eiq "(ERROR|ImportError|ModuleNotFoundError|SyntaxError)" collection.log; then
-            echo "::error::Test collection failed - check for import/syntax errors"
-            exit 1
-          fi
+            --ignore=tests/validation/cross_language
 
   fast-test:
     name: Fast Tests
@@ -78,10 +71,9 @@ jobs:
         run: pip install -e ".[dev]"
 
       - name: Run fast tests (skip slow/monte_carlo)
+        env:
+          OPENBLAS_NUM_THREADS: 1  # -n auto already uses every core
         run: |
-          pytest tests/ -m "not slow and not monte_carlo" --tb=short -q \
+          pytest tests/ -m "not slow and not monte_carlo" --tb=short -q -n auto \
             --ignore=tests/validation/r_triangulation \
-            --ignore=tests/validation/cross_language \
-            --ignore=tests/validation/adversarial \
-            --ignore=tests/validation/monte_carlo/test_monte_carlo_cate.py \
-            --ignore=tests/test_cate
+            --ignore=tests/validation/cross_language

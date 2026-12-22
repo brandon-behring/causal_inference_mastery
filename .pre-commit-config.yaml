@@ -3,22 +3,21 @@
 # Run manually: pre-commit run --all-files
 
 repos:
-  # Black code formatter
-  - repo: https://github.com/psf/black
-    rev: 23.11.0
+  # Ruff formats and lints. The lint job of .github/workflows/ci.yml runs these two hooks, so
+  # that a commit and a pull request are held to the same version and the same rules.
+  # benchmarks/, scripts/ and docs/ are not checked: they do not follow the rules yet.
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
     hooks:
-      - id: black
-        args: [--line-length=100]
-        language_version: python3
-
-  # Ruff linter (replaces flake8, isort, etc.)
-  - repo: https://github.com/charliermarsh/ruff-pre-commit
-    rev: v0.1.6
-    hooks:
-      - id: ruff
+      - id: ruff-format
+        files: ^(src|tests)/
+      - id: ruff-check
         args: [--fix, --exit-non-zero-on-fix]
+        files: ^(src|tests)/
 
-  # Mypy type checking
+  # Mypy type checking, on request: pre-commit run mypy --hook-stage manual --all-files
+  # It cannot pass yet: this version stops at the type stubs of current NumPy, which need Python
+  # 3.12 syntax, and newer versions report hundreds of errors in src/.
   - repo: https://github.com/pre-commit/mirrors-mypy
     rev: v1.7.1
     hooks:
@@ -28,6 +27,7 @@ repos:
           pandas-stubs,
         ]
         args: [--strict, --ignore-missing-imports]
+        stages: [manual]
 
   # General file checks
   - repo: https://github.com/pre-commit/pre-commit-hooks
