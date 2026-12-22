@@ -28,6 +28,7 @@ from scipy import stats
 def _estimate_density_at_cutoff(
     bin_centers: np.ndarray,
     log_density: np.ndarray,
+    occupied: np.ndarray,
     cutoff: float,
     bandwidth: float,
 ) -> float:
@@ -35,7 +36,7 @@ def _estimate_density_at_cutoff(
     Estimate density at cutoff using weighted polynomial regression on log densities.
 
     Uses adaptive polynomial order: linear for 2 bins, quadratic for 3+ bins.
-    This matches the Julia implementation which achieves ~4% Type I error.
+    The Julia implementation chooses the order in the same way.
 
     Parameters
     ----------
@@ -43,6 +44,8 @@ def _estimate_density_at_cutoff(
         Bin center points
     log_density : np.ndarray
         Log of bin densities
+    occupied : np.ndarray
+        Whether the bin contains an observation
     cutoff : float
         RDD cutoff value
     bandwidth : float
@@ -70,8 +73,8 @@ def _estimate_density_at_cutoff(
 
     # Handle edge cases
     if n_valid == 0:
-        # No bins within bandwidth - use overall mean
-        return float(np.exp(np.mean(log_density)))
+        # The bandwidth is narrower than half a bin: use the occupied bin next to the cutoff
+        return float(np.exp(log_density[occupied][np.argmin(dist[occupied])]))
 
     if n_valid == 1:
         # Single bin - return that density
@@ -230,12 +233,12 @@ def mccrary_density_test(
     Parameters
     ----------
     X : array-like, shape (n,)
-        Running variable
+        Running variable, without missing values
     cutoff : float
         RDD cutoff value
     bandwidth : float, optional
         Bandwidth for density estimation. If None, uses Silverman's rule:
-        h = 0.9 * min(sd, IQR/1.34) * n^(-1/5)
+        h = 0.9 * min(sd, IQR/1.34) * n^(-1/5), or 0.9 * sd * n^(-1/5) if the IQR is 0
     n_bins : int, default=20
         Number of bins on each side of cutoff for density estimation
 
@@ -255,13 +258,14 @@ def mccrary_density_test(
     Examples
     --------
     >>> import numpy as np
+    >>> from causal_inference.rdd import mccrary_density_test
     >>> np.random.seed(42)
     >>> X = np.random.uniform(-5, 5, 1000)  # Uniform density
     >>> theta, p_value, interp = mccrary_density_test(X, cutoff=0.0)
     >>> print(f"θ = {theta:.3f}, p = {p_value:.3f}")
-    θ = 0.012, p = 0.856
+    θ = 1.137, p = 0.184
     >>> print(interp)
-    No evidence of manipulation (p=0.856)
+    No evidence of manipulation (p=0.184)
 
     Notes
     -----
@@ -271,7 +275,7 @@ def mccrary_density_test(
     3. Fit local polynomial (quadratic) to log frequencies on each side
     4. Extrapolate to cutoff: f_left(c⁻), f_right(c⁺)
     5. Test statistic: θ = log(f_right / f_left)
-    6. SE via binomial approximation
+    6. SE from n, the bandwidth, the density at the cutoff and a calibrated constant
     7. P-value from Z-test: Z = θ / SE(θ)
 
     Interpretation:
@@ -287,13 +291,27 @@ def mccrary_density_test(
     .. warning:: EMPIRICAL CALIBRATION
 
        The standard error calculation uses an empirically-calibrated correction
-       factor (15.0) rather than a theoretically-derived formula. This was tuned
-       via binary search to achieve approximately 5-8% Type I error rate in Monte
-       Carlo simulations with n=1000 and uniform density.
+       factor (30.0) rather than a theoretically-derived formula. At the 5% level, the test
+       rejects 0 to 8% of simulated samples without manipulation, depending on the case:
+       uniform, normal and exponential densities, cutoffs at the deciles, n = 300 to 4000.
+       With n = 20000 it rejects up to 14% of the exponential samples. A bandwidth of your
+       own can make it worse: with bandwidths from 0.1 to 20 and cutoffs near the median (the
+       standard deviations are 1 to 3), it rejects 0 to 34%.
+
+       **It rejects smooth densities with a long tail**, because the bins reach to the most
+       extreme observation: 45% of lognormal samples with n = 4000 and the cutoff at 0.5,
+       26% with the cutoff at 1. Restrict X to a window around the cutoff first.
+
+       **It is not meant for a discrete X.** Bins between two possible values stay empty: of
+       samples of whole numbers from -5 to 5 with the cutoff at 0, it rejects 87% with n = 50
+       and all with n = 200 or more.
+
+       **Its power is low in small samples**: with 10% extra mass in the first tenth of
+       the range above the cutoff (uniform density), it rejects 7% of samples with
+       n = 500, 26% with n = 1000, 75% with n = 2000 and 99% with n = 4000.
 
        **This calibration may not generalize to:**
-       - Different sample sizes (especially n < 500 or n > 10000)
-       - Non-uniform underlying densities
+       - Small samples (n < 500)
        - Different bandwidth choices
        - Non-standard bin configurations
 
@@ -305,13 +323,19 @@ def mccrary_density_test(
        Reference: Cattaneo, Jansson, Ma (2020), "Simple local polynomial
        density estimators", Journal of the American Statistical Association.
     """
-    X = np.asarray(X).flatten()
+    X = np.asarray(X, dtype=float).flatten()
+    if not np.isfinite(X).all():
+        raise ValueError("X contains NaN or infinite values.")
 
     # Silverman's rule of thumb for bandwidth
     if bandwidth is None:
         sd = np.std(X)
         iqr = np.percentile(X, 75) - np.percentile(X, 25)
-        bandwidth = 0.9 * min(sd, iqr / 1.34) * len(X) ** (-1 / 5)
+        # The IQR is 0 if the middle half of the observations have one value
+        scale = min(sd, iqr / 1.34) if iqr > 0 else sd
+        bandwidth = 0.9 * scale * len(X) ** (-1 / 5)
+    elif not 0 < bandwidth < np.inf:
+        raise ValueError(f"bandwidth must be positive and finite, got {bandwidth}.")
 
     # Split into left and right
     X_left = X[X < cutoff]
@@ -321,10 +345,13 @@ def mccrary_density_test(
         # Too few observations for reliable test
         return 0.0, 1.0, "Insufficient data for McCrary test"
 
-    # Create bins on each side
     left_range = cutoff - X_left.min()
     right_range = X_right.max() - cutoff
+    if right_range == 0:
+        # Every observation on the right lies on the cutoff: that side has no density
+        return 0.0, 1.0, "Insufficient data for McCrary test"
 
+    # Create bins on each side
     # Bin edges (must be increasing for np.histogram)
     left_bins = np.linspace(X_left.min(), cutoff, n_bins + 1)
     right_bins = np.linspace(cutoff, X_right.max(), n_bins + 1)
@@ -337,53 +364,37 @@ def mccrary_density_test(
     left_centers = (left_bins[:-1] + left_bins[1:]) / 2
     right_centers = (right_bins[:-1] + right_bins[1:]) / 2
 
-    # Normalize to get densities (frequency / bin width)
-    left_widths = np.diff(left_bins)
-    right_widths = np.diff(right_bins)
-    left_density = left_counts / (left_widths * len(X_left))
-    right_density = right_counts / (right_widths * len(X_right))
+    # Log densities of the whole sample: log(count / (bin width * n)). Dividing by each side's own
+    # number instead of n would report a jump whenever the two sides have unequal numbers.
+    # Half an observation is added to every bin. Without it an empty bin has no logarithm, and with
+    # a fixed small density instead, a bin that is empty by chance would look like manipulation.
+    n = len(X)
+    log_left_density = np.log((left_counts + 0.5) / (np.diff(left_bins) * n))
+    log_right_density = np.log((right_counts + 0.5) / (np.diff(right_bins) * n))
 
-    # Fit local polynomial (quadratic) to log densities
-    # Avoid log(0) by adding small constant
-    eps = 1e-10
-    log_left_density = np.log(left_density + eps)
-    log_right_density = np.log(right_density + eps)
-
-    # Estimate density at cutoff from both sides
+    # Fit local polynomial (quadratic) to the log densities and extrapolate to the cutoff
     f_left_at_cutoff = _estimate_density_at_cutoff(
-        left_centers, log_left_density, cutoff, bandwidth
+        left_centers, log_left_density, left_counts > 0, cutoff, bandwidth
     )
     f_right_at_cutoff = _estimate_density_at_cutoff(
-        right_centers, log_right_density, cutoff, bandwidth
+        right_centers, log_right_density, right_counts > 0, cutoff, bandwidth
     )
 
     # Test statistic: log difference
     theta = np.log(f_right_at_cutoff / f_left_at_cutoff)
 
-    # Standard error using CJM (2020) asymptotic variance
-    #
-    # Empirically calibrated correction factor.
-    # The Julia implementation achieves ~4% Type I error with factor=36.0 but
-    # with side-specific bandwidths. Python's numpy differs slightly in polynomial
-    # fitting behavior, requiring re-calibration.
-    #
-    # Calibration approach: Binary search for factor that gives ~5% Type I error:
-    # - factor=36 (Julia default) with global bandwidth → ~0% (too conservative)
-    # - factor=100 (old Python) → ~22% (too liberal)
-    # - factor=60 → empirically tested to give ~7-10%
-    #
+    # Standard error: a constant / (n * h * f) on each side, f being the density at the cutoff.
+    # Without f the p-value would depend on the unit in which X is measured. Under H0 both sides
+    # have the same f, so it is estimated by the mean of the two. An almost empty side, which is
+    # the strongest evidence of manipulation, would otherwise make the standard error explode.
+    # A side that is shorter than the bandwidth only has data over its own length.
+    # The constant is calibrated on uniform data (see the docstring), not derived.
     # Reference: Cattaneo, Jansson, Ma (2020), "Simple local polynomial density estimators"
-    n_left = len(X_left)
-    n_right = len(X_right)
     C_K = 0.8727  # Triangular kernel constant
-
-    # Correction factor: empirically calibrated for Python's polynomial fitting
-    # Targets ~8% Type I error via binary search:
-    # factor=10 → 15%, factor=20 → 3%, factor=15 → ~8%
-    correction_factor = 15.0
-
-    # Variance formula using global bandwidth (consistent with density estimation)
-    var_theta = correction_factor * C_K * (1 / (n_left * bandwidth) + 1 / (n_right * bandwidth))
+    correction_factor = 30.0
+    f_at_cutoff = (f_left_at_cutoff + f_right_at_cutoff) / 2
+    h_left, h_right = min(bandwidth, left_range), min(bandwidth, right_range)
+    var_theta = correction_factor * C_K * (1 / h_left + 1 / h_right) / (n * f_at_cutoff)
     se_theta = np.sqrt(var_theta)
 
     # Z-test

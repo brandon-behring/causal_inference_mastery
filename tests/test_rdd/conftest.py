@@ -371,10 +371,11 @@ def sharp_rdd_boundary_cutoff_dgp():
 @pytest.fixture
 def rdd_bunching_dgp():
     """
-    DGP with bunching at cutoff (manipulation).
+    DGP with bunching just above the cutoff (manipulation).
 
-    Running variable has excess mass right at cutoff (X=0).
-    McCrary test should detect this (p < 0.05).
+    10% of the units sit immediately to the right of the cutoff (X=0), so the density jumps
+    there and the McCrary test should detect it (p < 0.05). Bunching on both sides would
+    leave the density continuous at the cutoff, with nothing to detect.
     """
     np.random.seed(333)
     n = 800
@@ -382,8 +383,8 @@ def rdd_bunching_dgp():
     # Base distribution: uniform
     X_base = np.random.uniform(-5, 5, int(n * 0.9))
 
-    # Add bunching at cutoff (10% of observations)
-    X_bunched = np.random.normal(0, 0.05, int(n * 0.1))  # Tight cluster at 0
+    # Add bunching above the cutoff (10% of observations)
+    X_bunched = np.abs(np.random.normal(0, 0.05, int(n * 0.1)))
 
     X = np.concatenate([X_base, X_bunched])
     D = (X >= 0).astype(float)

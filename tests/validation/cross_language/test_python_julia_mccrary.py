@@ -11,14 +11,11 @@ Test coverage:
 - Standard error comparison (loose tolerance due to different corrections)
 
 Tolerance Strategy:
-- Theta: rtol=0.15 (same core algorithm, but different polynomial fits)
-- SE: rtol=0.50 (Python uses different correction factor than Julia)
+- Theta: 30% on bunched data (same core algorithm, but different bandwidths and polynomial fits)
+- SE: positive and decreasing in n (the correction factors differ)
 - Pass/fail: Should agree on clear-cut cases
 
-Note on Type I Error:
-- Julia: ~4% (excellent calibration)
-- Python: ~22% (elevated, known limitation)
-- We do NOT test Type I error parity; we test behavior on specific datasets.
+The rates of both versions are in CONCERN-22 of docs/METHODOLOGICAL_CONCERNS.md.
 """
 
 import numpy as np
@@ -208,7 +205,7 @@ class TestMcCraryDetectionParity:
         assert jl_result["theta"] > 0, "Julia should see positive theta"
 
     def test_no_manipulation_passes_uniform(self):
-        """Uniform data should pass (no manipulation) in Julia; Python may fail more often."""
+        """Uniform data should pass (no manipulation) in both."""
         # Run multiple seeds and check majority pass
         n_trials = 10
         py_passes = 0
@@ -225,11 +222,8 @@ class TestMcCraryDetectionParity:
             if jl_result["passes"]:
                 jl_passes += 1
 
-        # Julia (4% Type I error) should pass most
         assert jl_passes >= 8, f"Julia should pass >=8/10 uniform trials: got {jl_passes}"
-
-        # Python (22% Type I error) should pass majority but not as many
-        assert py_passes >= 5, f"Python should pass >=5/10 uniform trials: got {py_passes}"
+        assert py_passes >= 8, f"Python should pass >=8/10 uniform trials: got {py_passes}"
 
 
 class TestMcCrarySEComparison:

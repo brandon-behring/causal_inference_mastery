@@ -170,6 +170,34 @@ using Distributions
     # =========================================================================
     # Power Tests
     # =========================================================================
+    @testset "Type I Error - Skewed Density" begin
+        # With a long right tail, the bins are wider than the bandwidth. The density at the
+        # cutoff is then that of the nearest bin, not the mean of all bins.
+        rejections = count(1:100) do seed
+            Random.seed!(seed)
+            x = rand(Exponential(1.0), 4000) .- 1
+            problem = McCraryProblem(x, 0.0, nothing, (alpha=0.05,))
+            !solve(problem, McCraryDensityTest()).passes
+        end
+
+        @test rejections / 100 < 0.2
+    end
+
+    @testset "The Unit of x Does Not Matter" begin
+        Random.seed!(7)
+        x = randn(800) .+ 0.5
+
+        for cutoff in (0.0, 0.7), unit in (2.0^-40, 1 / 1024, 1024.0, 2.0^40)  # powers of 2 keep the bins exact
+            problem = McCraryProblem(x, cutoff, nothing, (alpha=0.05,))
+            rescaled = McCraryProblem(unit .* x, unit * cutoff, nothing, (alpha=0.05,))
+            solution = solve(problem, McCraryDensityTest())
+            solution_rescaled = solve(rescaled, McCraryDensityTest())
+
+            @test solution_rescaled.theta ≈ solution.theta rtol = 1e-8
+            @test solution_rescaled.p_value ≈ solution.p_value rtol = 1e-8
+        end
+    end
+
     @testset "Power - 15% Bunching" begin
         Random.seed!(3000)
         n_runs = 100
@@ -401,6 +429,50 @@ using Distributions
     # =========================================================================
     # CJM Variance Specific Tests
     # =========================================================================
+    @testset "Standard Error of a Fixed Sample" begin
+        # 1000 equally spaced points: the density is 0.1 on both sides. The standard deviation of
+        # one side is 5 / √12 (its IQR / 1.34 is larger), so h = 1.06 * 5 / √12 * 500^(-1/5).
+        x = collect(range(-4.995, 4.995, length=1000))
+        sol = solve(McCraryProblem(x, 0.0, nothing, (alpha=0.05,)), McCraryDensityTest())
+
+        h = 1.06 * 5 / sqrt(12) * 500^(-1/5)
+        @test sol.se ≈ sqrt(7.2 * 0.8727 * (2 / h) / (1000 * 0.1)) rtol = 0.02
+        @test abs(sol.theta) < 0.1
+        @test sol.z_stat ≈ sol.theta / sol.se
+    end
+
+    @testset "Whole Numbers" begin
+        x = [round(Int, 1000 * quantile(Normal(), i / 501)) for i in 1:500]
+        for bandwidth in (nothing, 400)
+            whole = solve(McCraryProblem(x, 100, bandwidth, (alpha=0.05,)), McCraryDensityTest())
+            h = isnothing(bandwidth) ? nothing : 400.0
+            float_x = solve(McCraryProblem(float(x), 100.0, h, (alpha=0.05,)), McCraryDensityTest())
+            @test (whole.theta, whole.se, whole.p_value) == (float_x.theta, float_x.se, float_x.p_value)
+            @test whole.passes
+        end
+    end
+
+    @testset "A Side with a Single Value" begin
+        # It has no spread, and no bandwidth of its own
+        Random.seed!(8100)
+        for x in (vcat(fill(-0.1, 500), rand(500)), vcat(-rand(500), fill(0.1, 500)))
+            sol = solve(McCraryProblem(x, 0.0, nothing, (alpha=0.05,)), McCraryDensityTest())
+            @test isfinite(sol.se)
+            @test !sol.passes
+        end
+    end
+
+    @testset "A Bandwidth Wider than One Side" begin
+        # The data end 0.5 below the cutoff: a wider bandwidth adds no data on that side
+        Random.seed!(8200)
+        x = rand(2000) .* 5.5 .- 0.5
+        se(bandwidth) =
+            solve(McCraryProblem(x, 0.0, bandwidth, (alpha=0.05,)), McCraryDensityTest()).se
+
+        # The left side dominates, so the standard error hardly falls between 2 and 5
+        @test se(5.0) > 0.8 * se(2.0)
+    end
+
     @testset "CJM Variance Formula" begin
         # Test that SE increases appropriately with smaller samples
         Random.seed!(8000)
