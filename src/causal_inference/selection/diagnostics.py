@@ -9,7 +9,7 @@ from typing import Optional, Tuple, Union
 import numpy as np
 from scipy import stats
 
-from src.causal_inference.selection.types import SelectionTestResult
+from .types import SelectionTestResult
 
 
 def selection_bias_test(

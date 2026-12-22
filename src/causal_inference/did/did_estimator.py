@@ -14,8 +14,8 @@ from scipy import stats
 import warnings
 import statsmodels.api as sm
 
-from src.causal_inference.did.wild_bootstrap import wild_cluster_bootstrap_se
-from src.causal_inference.utils.validation import validate_did_inputs
+from ..utils.validation import validate_did_inputs
+from .wild_bootstrap import wild_cluster_bootstrap_se
 
 
 class DiD2x2Result(TypedDict):

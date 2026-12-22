@@ -21,8 +21,8 @@ References
 import warnings
 import numpy as np
 from typing import Dict, Any, Tuple, Union, Optional, TypedDict
-from src.causal_inference.rct.estimators_ipw import ipw_ate
-from src.causal_inference.observational.propensity import (
+from ..rct.estimators_ipw import ipw_ate
+from .propensity import (
     estimate_propensity,
     trim_propensity,
     stabilize_weights,

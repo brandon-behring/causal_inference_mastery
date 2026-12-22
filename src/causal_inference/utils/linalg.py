@@ -20,7 +20,7 @@ beta = np.linalg.lstsq(X, y, rcond=None)[0]  # No warning if rank-deficient
 
 **After (standardized error handling):**
 ```python
-from src.causal_inference.utils.linalg import safe_inv, safe_lstsq
+from causal_inference.utils.linalg import safe_inv, safe_lstsq
 
 # Safe: Provides diagnostic errors and warnings
 XtX_inv = safe_inv(X.T @ X, name="design_matrix")  # Clear error if singular
@@ -36,7 +36,7 @@ Current usage across codebase:
 - 1 use of np.linalg.solve
 
 To migrate existing code:
-1. Import: `from src.causal_inference.utils.linalg import safe_inv`
+1. Import: `from causal_inference.utils.linalg import safe_inv`
 2. Replace: `np.linalg.inv(A)` → `safe_inv(A, name="descriptive_name")`
 3. Add meaningful names for better error messages
 4. Remove any existing try/except LinAlgError blocks (handled internally)

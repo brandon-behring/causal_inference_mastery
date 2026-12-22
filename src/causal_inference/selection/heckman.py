@@ -27,7 +27,7 @@ import numpy as np
 from scipy import stats
 from scipy.optimize import minimize
 
-from src.causal_inference.selection.types import HeckmanResult, SelectionDiagnostics
+from .types import HeckmanResult, SelectionDiagnostics
 
 
 def heckman_two_step(

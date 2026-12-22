@@ -808,3 +808,13 @@ if _check_torch_available():
             ci_upper=ci_upper,
             method="tedvae",
         )
+
+else:
+
+    def tedvae(*args, **kwargs) -> CATEResult:
+        """Raise ImportError: TEDVAE needs PyTorch, which is not installed.
+
+        The name exists without PyTorch so that `causal_inference.cate`, whose other
+        estimators do not need it, can be imported.
+        """
+        raise ImportError("PyTorch is required for TEDVAE. Install with: pip install torch")

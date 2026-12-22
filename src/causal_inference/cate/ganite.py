@@ -705,3 +705,13 @@ if _check_torch_available():
             ci_upper=ci_upper,
             method="ganite",
         )
+
+else:
+
+    def ganite(*args, **kwargs) -> CATEResult:
+        """Raise ImportError: GANITE needs PyTorch, which is not installed.
+
+        The name exists without PyTorch so that `causal_inference.cate`, whose other
+        estimators do not need it, can be imported.
+        """
+        raise ImportError("PyTorch is required for GANITE. Install with: pip install torch")

@@ -18,7 +18,7 @@ from typing import List, Tuple, Optional
 import numpy as np
 from dataclasses import dataclass
 
-from src.causal_inference.utils.validation import (
+from ..utils.validation import (
     validate_arrays_same_length,
     validate_finite,
     validate_not_empty,
