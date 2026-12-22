@@ -12,6 +12,7 @@ using LinearAlgebra
 # Include the module
 include("../../src/discovery/Discovery.jl")
 using .Discovery
+using .Discovery.DiscoveryTypes  # add_edge!, is_acyclic and others that Discovery does not export
 
 
 @testset "Discovery Module" begin
@@ -188,40 +189,118 @@ using .Discovery
     end
 
     @testset "LiNGAM" begin
-        @testset "Chain with Laplace noise" begin
-            dag = DAG(3)
-            add_edge!(dag, 1, 2)
-            add_edge!(dag, 2, 3)
+        chain, fork = DAG(3), DAG(3)
+        add_edge!(chain, 1, 2)  # X1 → X2 → X3
+        add_edge!(chain, 2, 3)
+        add_edge!(fork, 2, 1)   # X1 ← X2 → X3
+        add_edge!(fork, 2, 3)
 
-            data, _ = generate_dag_data(dag, 1000; noise_type=:laplace, seed=42)
-            result = direct_lingam(data; seed=42)
-
-            # Should identify some ordering
-            @test length(result.causal_order) == 3
-            @test result.dag.n_nodes == 3
+        # Does the estimated order put the cause first in every edge of the true DAG?
+        function all_forward(result, dag)
+            place = invperm(result.causal_order)
+            all(place[i] < place[j] for (i, j) in Tuple.(findall(==(1), dag.adjacency)))
         end
 
-        @testset "Fork structure" begin
-            # X2 → X1, X2 → X3
-            dag = DAG(3)
-            add_edge!(dag, 2, 1)
-            add_edge!(dag, 2, 3)
+        for lingam in (direct_lingam, ica_lingam)
+            @testset "$lingam: order and effects" begin
+                # 20 samples each; a random order fits the chain in 1 of 6, the fork in 1 of 3
+                for noise_type in (:laplace, :uniform, :exponential), dag in (chain, fork)
+                    @test all(1:20) do seed
+                        data, _ = generate_dag_data(dag, 1000; noise_type, seed)
+                        all_forward(lingam(data; seed), dag)
+                    end
+                end
 
-            data, _ = generate_dag_data(dag, 1000; noise_type=:laplace, seed=42)
-            result = direct_lingam(data; seed=42)
+                data, B = generate_dag_data(chain, 1000; noise_type=:laplace, seed=42)
+                result = lingam(data; seed=42)
+                @test result.causal_order == [1, 2, 3]
+                @test has_edge(result.dag, 1, 2) && has_edge(result.dag, 2, 3)
+                @test result.adjacency_matrix ≈ B atol = 0.1
 
-            # X2 should be early in causal order
-            @test findfirst(==(2), result.causal_order) == 1
+                # X1 → X3 is absent. The test for an effect errs in about 1 of 20 samples.
+                @test count(1:20) do seed
+                    data, _ = generate_dag_data(chain, 1000; noise_type=:laplace, seed)
+                    has_edge(lingam(data; seed).dag, 1, 3)
+                end <= 4
+            end
+
+            # Most of the variation of a variable is then that of its causes
+            @testset "$lingam: strong effects" begin
+                @test all(1:20) do seed
+                    dag = generate_random_dag(5; edge_prob=0.8, seed)
+                    data, _ = generate_dag_data(
+                        dag, 2000; noise_type=:exponential, coef_range=(3.0, 5.0), seed)
+                    all_forward(lingam(data; seed), dag)
+                end
+            end
+
+            # Two variables that agree to nine digits show no direction, but a known effect
+            @testset "$lingam: nearly collinear variables" begin
+                noise, _ = generate_dag_data(DAG(3), 1000; noise_type=:laplace, seed=42)
+                x, e1, e2 = eachcol(noise)
+                result = lingam([x 2x + 1e-9 * e1 x + e2]; seed=42)
+                first, second = filter(<=(2), result.causal_order)
+                @test result.adjacency_matrix[first, second] ≈ (first == 1 ? 2 : 0.5) rtol = 1e-6
+                @test all(isfinite, result.adjacency_matrix)
+            end
+
+            @testset "$lingam: units do not matter" begin
+                units = [1e-6, 1e3, 1.0, 1e6, 1e-3]
+                dag = generate_random_dag(5; edge_prob=0.6, seed=42)
+                for seed in 1:10
+                    data, _ = generate_dag_data(dag, 1000; noise_type=:laplace, seed)
+                    result, rescaled = lingam(data; seed), lingam(data .* units'; seed)
+                    @test rescaled.causal_order == result.causal_order
+                    @test rescaled.adjacency_matrix ./ units' .* units ≈ result.adjacency_matrix
+                end
+            end
+
+            # The mean of 1,000 numbers near 1e15 is off by up to a tenth of their spread
+            @testset "$lingam: a large mean does not matter" begin
+                data, _ = generate_dag_data(chain, 1000; noise_type=:laplace, seed=42)
+                data = round.(8 .* data) ./ 8  # exact after the shift, too
+                result, shifted = lingam(data; seed=1), lingam(data .+ 1e15; seed=1)
+                @test shifted.causal_order == result.causal_order
+                @test shifted.adjacency_matrix ≈ result.adjacency_matrix atol = 1e-9
+            end
+
+            @testset "$lingam: unusable data" begin
+                data, _ = generate_dag_data(chain, 100; noise_type=:laplace, seed=42)
+                with_column(x) = [data[:, 1:2] x]
+                @test_throws "missing or infinite" lingam(with_column(fill(NaN, 100)))
+                @test_throws "variables [3] are constant" lingam(with_column(fill(0.1, 100)))
+                @test_throws "linear combination" lingam(with_column(3 .* data[:, 1] .+ 1))
+            end
+        end
+
+        @testset "Likelihood ratio" begin
+            likelihood_ratio = Discovery.LiNGAM.likelihood_ratio
+            standardized(v) = (v .- mean(v)) ./ std(v, corrected=false)
+            e1, e2 = (-log.(1 .- mod.((1:500) .* sqrt(k), 1)) for k in (2, 3))
+
+            # The value is that of `DirectLiNGAM._diff_mutual_info` in Python's `lingam` 1.13.0
+            x, y = standardized(e1), standardized(e1 + e2)
+            @test likelihood_ratio(x, y) ≈ 0.406786314287185 rtol = 1e-9
+            @test likelihood_ratio(y, x) == -likelihood_ratio(x, y)
+
+            # Variables that agree to 8 to 12 digits show no direction
+            for d in 10.0 .^ (-12:-8)
+                @test likelihood_ratio(x, standardized(e1 + d * e2)) ≈ 0 atol = 1e-3
+            end
         end
 
         @testset "Larger DAG with Laplace noise" begin
-            dag = generate_random_dag(5; edge_prob=0.4, seed=42)
-            data, _ = generate_dag_data(dag, 1000; noise_type=:laplace, seed=42)
+            dag = generate_random_dag(8; edge_prob=0.4, seed=42)
+            data, _ = generate_dag_data(dag, 2000; noise_type=:laplace, seed=42)
 
-            result = direct_lingam(data; seed=42)
+            @test all_forward(direct_lingam(data), dag)
+            @test all_forward(ica_lingam(data; seed=42), dag)
+        end
 
-            @test length(result.causal_order) == 5
-            @test size(result.adjacency_matrix) == (5, 5)
+        @testset "ICA warns when it did not converge" begin
+            data, _ = generate_dag_data(chain, 1000; noise_type=:laplace, seed=42)
+            @test_logs (:warn, r"ICA did not converge in 1 iterations") ica_lingam(
+                data; seed=42, max_iter=1)
         end
     end
 

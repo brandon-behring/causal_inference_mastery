@@ -8,6 +8,8 @@ Test Layers:
 3. Monte Carlo: Statistical performance across random DAGs
 """
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -19,6 +21,20 @@ from causal_inference.discovery import (
     generate_random_dag,
     generate_dag_data,
 )
+from causal_inference.discovery.lingam import _find_causal_order, _likelihood_ratio
+
+
+def edges_forward(result, dag):
+    """For each edge of the true DAG: does the estimated order put the cause first?
+
+    Several orders can fit one DAG, so a comparison with one of them can count a right
+    result as wrong. A random order gets half of the edges right.
+    """
+    order = result.causal_order
+    return [order.index(i) < order.index(j) for i, j in np.argwhere(dag.adjacency)]
+
+
+both_variants = pytest.mark.parametrize("lingam", [direct_lingam, ica_lingam])
 
 
 # =============================================================================
@@ -44,27 +60,16 @@ class TestLiNGAMKnownStructures:
         data, B, dag = chain_data_laplace
         result = direct_lingam(data, seed=42)
 
-        B_est = result.adjacency_matrix
-
-        # Should have edges 0->1 and 1->2
-        # Check that these entries are non-zero
-        has_0_to_1 = np.abs(B_est[0, 1]) > 0.1
-        has_1_to_2 = np.abs(B_est[1, 2]) > 0.1
-
-        assert has_0_to_1 or has_1_to_2, "Chain edges not detected"
+        assert result.dag.has_edge(0, 1) and result.dag.has_edge(1, 2)
+        np.testing.assert_allclose(result.adjacency_matrix, B, atol=0.1)
 
     def test_collider_detection(self, collider_data_laplace):
         """Collider X0 -> X1 <- X2: should detect both edges into X1."""
         data, B, dag = collider_data_laplace
         result = direct_lingam(data, seed=42)
 
-        # X0 and X2 should come before X1 in causal order
-        order = result.causal_order
-        pos_0 = order.index(0)
-        pos_1 = order.index(1)
-        pos_2 = order.index(2)
-
-        assert pos_0 < pos_1 or pos_2 < pos_1, "X1 should be after at least one parent"
+        assert result.causal_order[-1] == 1, "X1 should be after both parents"
+        assert result.dag.has_edge(0, 1) and result.dag.has_edge(2, 1)
 
     def test_fork_detection(self, fork_dag):
         """Fork X0 <- X1 -> X2: X1 should be first in order."""
@@ -80,12 +85,7 @@ class TestLiNGAMKnownStructures:
         data, B, dag = five_node_data_laplace
         result = direct_lingam(data, seed=42)
 
-        # Check causal order accuracy
-        true_order = dag.topological_order()
-        accuracy = result.causal_order_accuracy(true_order)
-
-        # Should get at least 60% correct
-        assert accuracy >= 0.6, f"5-node order accuracy = {accuracy:.2f} < 0.6"
+        assert all(edges_forward(result, dag)), f"got order {result.causal_order}"
 
 
 # =============================================================================
@@ -96,27 +96,135 @@ class TestLiNGAMKnownStructures:
 class TestLiNGAMVariants:
     """Compare ICA-LiNGAM and DirectLiNGAM."""
 
-    def test_direct_faster_or_similar(self, five_node_data_laplace):
-        """DirectLiNGAM should give reasonable results."""
+    def test_both_variants_recover_effects(self, five_node_data_laplace):
+        """Both variants should find the edges and estimate their effects."""
         data, B, dag = five_node_data_laplace
 
-        result_direct = direct_lingam(data, seed=42)
-        result_ica = ica_lingam(data, seed=42)
-
-        # Both should return valid DAGs
-        assert result_direct.dag is not None
-        assert result_ica.dag is not None
+        for lingam in (direct_lingam, ica_lingam):
+            result = lingam(data, seed=42)
+            assert all(result.dag.has_edge(i, j) for i, j in np.argwhere(B))
+            np.testing.assert_allclose(result.adjacency_matrix, B, atol=0.15)
 
     def test_both_variants_on_chain(self, chain_data_laplace):
         """Both variants should work on chain structure."""
         data, B, dag = chain_data_laplace
 
-        result_direct = direct_lingam(data, seed=42)
-        result_ica = ica_lingam(data, seed=42)
+        assert direct_lingam(data, seed=42).causal_order == [0, 1, 2]
+        assert ica_lingam(data, seed=42).causal_order == [0, 1, 2]
 
-        # Both should identify chain-like structure
-        # Check that order has 0 before 2
-        assert result_direct.causal_order.index(0) < result_direct.causal_order.index(2)
+    @both_variants
+    def test_absent_effect_is_rarely_reported(self, lingam, chain_dag):
+        """X0 -> X2 is absent. The test at two standard errors errs in 1 of 20 samples."""
+        found = 0
+        for seed in range(100):
+            data, _ = generate_dag_data(chain_dag, 500, noise_type="laplace", seed=seed)
+            found += lingam(data, seed=seed).dag.has_edge(0, 2)
+
+        assert 1 <= found <= 12
+
+
+# =============================================================================
+# Layer 1: The Causal Order
+# =============================================================================
+
+
+class TestLiNGAMCausalOrder:
+    """The order must come from the data, not from rounding errors or from units."""
+
+    @both_variants
+    @pytest.mark.parametrize("noise_type", ["laplace", "uniform", "exponential"])
+    def test_order_is_right_in_every_sample(self, lingam, noise_type, chain_dag, fork_dag):
+        """20 samples of a chain and of a fork; a random order fits 1 in 6 and 1 in 3."""
+        for dag in (chain_dag, fork_dag):
+            for seed in range(20):
+                data, _ = generate_dag_data(dag, 1000, noise_type=noise_type, seed=seed)
+                assert all(edges_forward(lingam(data, seed=seed), dag)), f"seed {seed}"
+
+    @both_variants
+    def test_order_is_right_with_strong_effects(self, lingam):
+        """Most of the variation of a variable is then that of its causes.
+
+        ICA estimates each noise term with a small error in the direction of the others,
+        and strong effects enlarge that error in the unmixing matrix.
+        """
+        for seed in range(20):
+            dag = generate_random_dag(5, edge_prob=0.8, seed=seed)
+            data, _ = generate_dag_data(
+                dag, 2000, noise_type="exponential", coefficient_range=(3, 5), seed=seed
+            )
+            assert all(edges_forward(lingam(data, seed=seed), dag)), f"seed {seed}"
+
+    @both_variants
+    def test_units_do_not_matter(self, lingam, five_node_dag):
+        """Other units rescale the effects and change nothing else."""
+        units = np.array([1e-6, 1e3, 1.0, 1e6, 1e-3])
+        for seed in range(10):
+            data, _ = generate_dag_data(five_node_dag, 1000, noise_type="laplace", seed=seed)
+            result, rescaled = lingam(data, seed=0), lingam(data * units, seed=0)
+
+            assert rescaled.causal_order == result.causal_order
+            np.testing.assert_allclose(
+                rescaled.adjacency_matrix, result.adjacency_matrix * units / units[:, None]
+            )
+
+    @both_variants
+    def test_large_mean_does_not_matter(self, lingam, chain_data_laplace):
+        """The mean of 1,000 numbers near 1e15 is off by up to a tenth of their spread."""
+        data = np.round(chain_data_laplace[0] * 8) / 8  # exact after the shift, too
+        result, shifted = lingam(data, seed=0), lingam(data + 1e15, seed=0)
+
+        assert shifted.causal_order == result.causal_order
+        np.testing.assert_allclose(shifted.adjacency_matrix, result.adjacency_matrix, atol=1e-9)
+
+    def test_position_of_the_columns_does_not_matter(self, five_node_dag):
+        """Shuffled columns: the same variables in the same order."""
+        for seed in range(10):
+            data, _ = generate_dag_data(five_node_dag, 1000, noise_type="laplace", seed=seed)
+            columns = np.random.default_rng(seed).permutation(5)
+            shuffled = direct_lingam(data[:, columns]).causal_order
+
+            assert [columns[i] for i in shuffled] == direct_lingam(data).causal_order
+
+    @pytest.mark.parametrize(
+        "noise_type, seed, order",
+        [
+            ("gaussian", 0, [7, 6, 2, 0, 5, 3, 4, 1]),
+            ("gaussian", 4, [0, 2, 5, 7, 4, 1, 6, 3]),
+            ("gaussian", 18, [5, 0, 3, 1, 6, 4, 7, 2]),
+            ("laplace", 9, [7, 3, 0, 5, 2, 1, 4, 6]),
+            ("uniform", 3, [6, 7, 2, 1, 5, 4, 3, 0]),
+        ],
+    )
+    def test_same_order_as_reference_package(self, noise_type, seed, order):
+        """Orders of `DirectLiNGAM` in the package `lingam` 1.13.0, with its defaults.
+
+        With Gaussian noise the order is not identified. It then depends on small
+        differences of the scores, so these samples show that the scores are the same.
+        """
+        dag = generate_random_dag(8, edge_prob=0.4, seed=seed)
+        data, _ = generate_dag_data(dag, 500, noise_type=noise_type, seed=seed)
+
+        assert direct_lingam(data).causal_order == order
+
+    def test_same_likelihood_ratio_as_reference_package(self):
+        """The value is that of `DirectLiNGAM._diff_mutual_info` in `lingam` 1.13.0."""
+        t = np.arange(1, 501)
+        e1, e2 = (-np.log(1 - t * np.sqrt(k) % 1) for k in (2, 3))
+        x, y = ((v - v.mean()) / v.std() for v in (e1, e1 + e2))
+
+        assert _likelihood_ratio(x, y) == pytest.approx(0.406786314287185, rel=1e-9)
+        assert _likelihood_ratio(y, x) == -_likelihood_ratio(x, y)
+
+    def test_order_from_exact_unmixing_matrix(self):
+        """ICA returns the rows of W in any order, with any sign."""
+        for seed in range(20):
+            rng = np.random.default_rng(seed)
+            dag = generate_random_dag(6, edge_prob=0.5, seed=seed)
+            _, B = generate_dag_data(dag, 10, seed=seed)
+            W = (np.eye(6) - B).T[rng.permutation(6)] * rng.choice([-1, 1], size=(6, 1))
+
+            order = _find_causal_order(W)
+            assert all(order.index(i) < order.index(j) for i, j in np.argwhere(B))
 
 
 # =============================================================================
@@ -160,6 +268,43 @@ class TestNonGaussianity:
 
 class TestLiNGAMAdversarial:
     """Adversarial tests for edge cases."""
+
+    @both_variants
+    @pytest.mark.parametrize(
+        "column, message",
+        [
+            (lambda x: np.where(x == x.max(), np.nan, x), "missing or infinite"),
+            (lambda x: np.full_like(x, 0.1), r"variables \[2\] are constant"),
+            (lambda x: 3 * x + 1, "linear combination"),
+        ],
+    )
+    def test_unusable_data_is_an_error(self, lingam, column, message, chain_data_laplace):
+        """Missing values, a constant, and a copy of another variable in other units."""
+        data = chain_data_laplace[0].copy()
+        data[:, 2] = column(data[:, 0])
+
+        with pytest.raises(ValueError, match=message):
+            lingam(data)
+
+    @both_variants
+    def test_nearly_collinear_variables(self, lingam, chain_data_laplace):
+        """Two variables that agree to nine digits: no direction, but a known effect."""
+        x, e1, e2 = chain_data_laplace[0].T
+        data = np.column_stack([x, 2 * x + 1e-9 * e1, x + e2])
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = lingam(data, seed=0)
+
+        B = result.adjacency_matrix
+        first, second = sorted((0, 1), key=result.causal_order.index)
+        assert B[first, second] == pytest.approx(2 if first == 0 else 0.5, rel=1e-6)
+        assert np.isfinite(B).all()
+
+    def test_ica_warns_when_it_did_not_converge(self, chain_data_laplace):
+        """The order is then not reliable, and the caller must know."""
+        with pytest.warns(UserWarning, match="ICA did not converge in 1 iterations"):
+            ica_lingam(chain_data_laplace[0], seed=42, max_iter=1)
 
     def test_small_sample_handling(self, chain_dag):
         """LiNGAM should handle small samples."""
@@ -235,9 +380,27 @@ class TestBootstrapLiNGAM:
 
         result, freqs = bootstrap_lingam(data, n_bootstrap=30, method="direct", seed=42)
 
-        # At least one edge should be detected frequently
-        max_freq = np.max(freqs)
-        assert max_freq >= 0.5, f"Max edge frequency = {max_freq:.2f} < 0.5"
+        assert np.all(freqs[B != 0] >= 0.9)
+        assert np.all(freqs[B == 0] <= 0.5)
+
+    def test_unusable_samples_are_skipped(self):
+        """An event that occurs once is missing in a third of the bootstrap samples."""
+        rng = np.random.default_rng(0)
+        x = rng.laplace(size=100)
+        data = np.column_stack([x, x + 0.1 * rng.laplace(size=100), np.arange(100) == 0])
+
+        with pytest.warns(UserWarning, match=r"[1-9]\d* of 50 bootstrap samples were skipped"):
+            _, freqs = bootstrap_lingam(data, n_bootstrap=50, seed=0)
+
+        # Every sample that counts has an edge between the first two variables
+        assert freqs[0, 1] + freqs[1, 0] == pytest.approx(1)
+
+    def test_no_usable_sample_is_an_error(self):
+        """Ten variables need all eleven rows, and a bootstrap sample repeats some."""
+        data = np.random.default_rng(0).laplace(size=(11, 10))
+
+        with pytest.raises(ValueError, match="no bootstrap sample could be used"):
+            bootstrap_lingam(data, n_bootstrap=10, seed=0)
 
 
 # =============================================================================
@@ -249,23 +412,17 @@ class TestLiNGAMMonteCarlo:
     """Monte Carlo tests for statistical validation."""
 
     @pytest.mark.slow
-    def test_causal_order_accuracy_monte_carlo(self):
-        """Monte Carlo: Causal order accuracy reasonable."""
-        n_runs = 30
-        accuracies = []
+    @both_variants
+    def test_causal_order_accuracy_monte_carlo(self, lingam):
+        """Monte Carlo: nearly every edge points forward in the estimated order."""
+        forward = []
 
-        for seed in range(n_runs):
+        for seed in range(30):
             dag = generate_random_dag(5, edge_prob=0.4, seed=seed)
             data, B = generate_dag_data(dag, n_samples=1000, noise_type="laplace", seed=seed)
+            forward += edges_forward(lingam(data, seed=seed), dag)
 
-            result = direct_lingam(data, seed=seed)
-            true_order = dag.topological_order()
-            acc = result.causal_order_accuracy(true_order)
-            accuracies.append(acc)
-
-        mean_acc = np.mean(accuracies)
-        # LiNGAM is inherently challenging - accept 40%+ accuracy
-        assert mean_acc >= 0.40, f"Mean order accuracy = {mean_acc:.2f} < 0.40"
+        assert np.mean(forward) >= 0.95, f"{np.mean(forward):.2f} of the edges point forward"
 
     @pytest.mark.slow
     def test_edge_recovery_monte_carlo(self):
@@ -295,28 +452,20 @@ class TestLiNGAMMonteCarlo:
             recalls.append(recall)
 
         mean_recall = np.mean(recalls)
-        assert mean_recall >= 0.40, f"Mean edge recall = {mean_recall:.2f} < 0.40"
+        assert mean_recall >= 0.95, f"Mean edge recall = {mean_recall:.2f} < 0.95"
 
     @pytest.mark.slow
-    def test_performance_by_noise_type(self):
-        """LiNGAM should work better with more non-Gaussian noise."""
+    @pytest.mark.parametrize("noise_type", ["laplace", "uniform", "exponential"])
+    def test_performance_by_noise_type(self, noise_type):
+        """LiNGAM should work with each kind of non-Gaussian noise."""
         dag = generate_random_dag(5, edge_prob=0.4, seed=42)
+        forward = []
 
-        noise_types = ["laplace", "exponential"]
-        accuracies = {}
+        for seed in range(20):
+            data, B = generate_dag_data(dag, n_samples=1000, noise_type=noise_type, seed=seed)
+            forward += edges_forward(direct_lingam(data, seed=seed), dag)
 
-        for noise in noise_types:
-            accs = []
-            for seed in range(20):
-                data, B = generate_dag_data(dag, n_samples=1000, noise_type=noise, seed=seed)
-                result = direct_lingam(data, seed=seed)
-                true_order = dag.topological_order()
-                accs.append(result.causal_order_accuracy(true_order))
-            accuracies[noise] = np.mean(accs)
-
-        # Both should produce results (accuracy may vary)
-        for noise, acc in accuracies.items():
-            assert acc >= 0.30, f"{noise} accuracy = {acc:.2f} < 0.30"
+        assert np.mean(forward) >= 0.95
 
 
 # =============================================================================
@@ -330,20 +479,18 @@ class TestLiNGAMSampleSize:
     @pytest.mark.slow
     def test_accuracy_improves_with_n(self):
         """Order accuracy should improve with larger samples."""
-        dag = generate_random_dag(5, edge_prob=0.4, seed=42)
-        true_order = dag.topological_order()
-
-        sample_sizes = [200, 500, 1000, 2000]
         accuracies = []
 
-        for n in sample_sizes:
-            data, B = generate_dag_data(dag, n_samples=n, noise_type="laplace", seed=42)
-            result = direct_lingam(data, seed=42)
-            acc = result.causal_order_accuracy(true_order)
-            accuracies.append(acc)
+        for n in [50, 1000]:
+            forward = []
+            for seed in range(40):
+                dag = generate_random_dag(5, edge_prob=0.6, seed=seed)
+                data, B = generate_dag_data(dag, n_samples=n, noise_type="laplace", seed=seed)
+                forward += edges_forward(direct_lingam(data, seed=seed), dag)
+            accuracies.append(np.mean(forward))
 
-        # Should improve or stay stable
-        assert accuracies[-1] >= accuracies[0] - 0.15
+        assert accuracies[1] >= 0.95
+        assert accuracies[1] >= accuracies[0] + 0.05
 
 
 # =============================================================================

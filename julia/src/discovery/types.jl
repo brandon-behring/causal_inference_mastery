@@ -256,7 +256,11 @@ struct LiNGAMResult
     adjacency_matrix::Matrix{Float64}
 end
 
-"""Compute causal order accuracy."""
+"""
+Compute causal order accuracy.
+
+Several orders can fit one DAG. A right order that differs from `true_order` scores below 1.
+"""
 function causal_order_accuracy(result::LiNGAMResult, true_order::Vector{Int})
     n = length(result.causal_order)
     correct = 0

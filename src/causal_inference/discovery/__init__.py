@@ -21,7 +21,7 @@ PC Algorithm
 
 LiNGAM
     - ica_lingam : ICA-based causal discovery
-    - direct_lingam : DirectLiNGAM (faster)
+    - direct_lingam : DirectLiNGAM (no ICA iteration)
     - bootstrap_lingam : Bootstrap confidence estimation
 
 GES (Greedy Equivalence Search)

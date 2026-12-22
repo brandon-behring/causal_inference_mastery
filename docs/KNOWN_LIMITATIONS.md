@@ -154,13 +154,13 @@ This allows Python tests to run independently of Julia.
 
 | Suite | Total | Pass | xfail | Skip | Fail |
 |-------|-------|------|-------|------|------|
-| Python, as the Full Test Suite runs it | 3,285 | 3,210 | 7 | 68 | 0 |
-| Python–Julia comparison (`tests/validation/cross_language`) | 341 | 223 | 0 | 3 | 115 |
-| Julia (`julia/test`), runs: one for each folder with a runner, one for each other file | 62 | 49 | – | – | 13 |
+| Python, as the Full Test Suite runs it | 3,318 | 3,243 | 7 | 68 | 0 |
+| Python–Julia comparison (`tests/validation/cross_language`) | 344 | 230 | 0 | 3 | 111 |
+| Julia (`julia/test`), runs: one for each folder with a runner, one for each other file | 62 | 50 | – | – | 12 |
 
 The failures of the last two rows, which no workflow for pull requests runs, are listed in
 [#14](https://github.com/brandon-behring/causal_inference_mastery/issues/14).
 
 ---
 
-*Last updated: 2026-12-21*
+*Last updated: 2026-12-22*

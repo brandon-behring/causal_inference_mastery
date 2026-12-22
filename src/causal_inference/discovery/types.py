@@ -533,6 +533,9 @@ class LiNGAMResult:
     def causal_order_accuracy(self, true_order: List[int]) -> float:
         """Compute accuracy of causal ordering.
 
+        Several orders can fit one DAG. A right order that differs from `true_order`
+        scores below 1.
+
         Parameters
         ----------
         true_order : List[int]

@@ -92,18 +92,18 @@ ignore = ["N802", "N803", "N806", "N811", "N812", "N813"]
 # Not followed yet: the number of findings in src/ and tests/ on 2026-12-21. To adopt a rule,
 # repair its findings and delete its line. Every other rule of the groups above is in force.
 extend-ignore = [
-    "UP006",   # 761  non-pep585-annotation
-    "F401",    # 362  unused-import
+    "UP006",   # 762  non-pep585-annotation
+    "F401",    # 361  unused-import
     "I001",    # 361  unsorted-imports
     "UP035",   # 217  deprecated-import
-    "F841",    # 149  unused-variable
+    "F841",    # 146  unused-variable
     "B028",    # 143  no-explicit-stacklevel
     "F541",    # 141  f-string-missing-placeholders
     "E501",    # 126  line-too-long
     "UP045",   # 122  non-pep604-annotation-optional
     "SIM300",  #  83  yoda-conditions
     "SIM108",  #  81  if-else-assignment-to-same-variable
-    "B007",    #  39  unused-loop-control-variable
+    "B007",    #  38  unused-loop-control-variable
     "ANN204",  #  25  missing-return-annotation-for-special-method
     "B904",    #  22  raise-without-from-inside-except
     "E741",    #  20  ambiguous-variable-name

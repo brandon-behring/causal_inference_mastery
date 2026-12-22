@@ -1,9 +1,9 @@
 # Known Bugs
 
-**Last Updated**: 2026-12-21
+**Last Updated**: 2026-12-22
 **Source**: `repo_review_codex.md` + verification tests
 
-This document tracks known correctness and methodological bugs. BUG-1, BUG-2 and BUG-5 to BUG-8 have regression tests in `tests/validation/audit/test_codex_bugs.py`; BUG-13 to BUG-19 name theirs.
+This document tracks known correctness and methodological bugs. BUG-1, BUG-2 and BUG-5 to BUG-8 have regression tests in `tests/validation/audit/test_codex_bugs.py`; BUG-13 to BUG-20 name theirs.
 
 ---
 
@@ -71,6 +71,22 @@ This document tracks known correctness and methodological bugs. BUG-1, BUG-2 and
 
 **Fix**: The p-value integrates the tail probability. The Anderson–Rubin bounds solve a quadratic equation, the CLR bounds are found by bisection, and an unbounded set is reported as `(-Inf, Inf)`. With 1 to 10 instruments, irrelevant or strong, the CLR test now rejects 4.7 to 5.8% of samples of 50 to 200 observations (10,000 samples each), and up to 8% with 20 observations.
 **Tests**: `julia/test/iv/test_clr.jl`, `julia/test/iv/test_reference_values.jl`. The earlier simulations had one instrument.
+
+### ✅ BUG-20: LiNGAM's Causal Order Was Hardly Better Than a Random One
+
+**Files**: `src/causal_inference/discovery/lingam.py`, `julia/src/discovery/lingam.jl`
+**Issue**:
+- `direct_lingam` scored each variable by the correlations between its regression residual and the regressors. Least squares makes these zero for every variable, so rounding errors of about 1e-15 picked the order. It changed with the processor and with the position of the columns.
+- `ica_lingam` did not match the noise terms, which ICA returns in any order, to the variables.
+- In samples of 1,000 from the chain X0 → X1 → X2 the orders were right in 12 to 24% of cases, where a random order is right in 17%.
+- Five tests passed on one processor and failed on another. Others could not notice a wrong order: one accepted either of two edges, one did not look at the ICA result, and the simulations asked for an accuracy of 0.30 or 0.40, where a random order reaches 0.5.
+
+**Fix**: `direct_lingam` compares the likelihoods of the two directions of every pair of variables (Hyvärinen and Smith 2013) and gives the same order as `DirectLiNGAM` in the Python package `lingam` 1.13.0. `ica_lingam` reads the order from the zeros of the unmixing matrix. Both then regress each variable on the earlier ones. Missing values, constant variables and linear combinations are errors, `ica_lingam` warns when ICA did not converge, and `bootstrap_lingam` skips samples that cannot be used and says how many there were.
+**Rates**: Measured in both languages with samples of 1,000, noise of the same size in every equation, and Laplace, uniform or exponential noise.
+- Random graphs with effects of 0.5 to 1.5 and an edge between 30, 60 or 90% of the pairs: with `ica_lingam`, every edge points forward in 99 to 100% of samples with 3, 5 and 12 variables. With `direct_lingam` it is 95 to 100% with 3 or 5 variables and 78 to 99% with 12, less the more edges there are.
+- The docstrings list the cases in which the order is still unreliable, without a warning. The main one is a variable that its causes determine almost completely, because the data then hardly show the direction. In a chain of three variables, the order that either function finds is right in 98 to 100% of samples with effects of 5, in 73 to 97% with effects of 10 and in 29 to 57% with effects of 30.
+
+**Tests**: `tests/test_discovery/test_lingam.py`, `julia/test/discovery/test_discovery.jl`. The comparisons of `direct_lingam` between the languages in `tests/validation/cross_language/test_python_julia_discovery.py` could not run; they do now, and they agree.
 
 ## FIXED (Sessions 106-110)
 
@@ -260,6 +276,7 @@ pytest tests/validation/audit/test_codex_bugs.py -v
 | BUG-17 | HIGH | 2026-12-21 | ✅ FIXED (imports after installation) |
 | BUG-18 | HIGH | 2026-12-21 | ✅ FIXED (Full Test Suite) |
 | BUG-19 | CRITICAL | 2026-12-21 | ✅ FIXED (Julia CLR p-value, AR and CLR intervals) |
+| BUG-20 | CRITICAL | 2026-12-22 | ✅ FIXED (LiNGAM causal order) |
 
 **Outstanding**: the open issues labelled
 [`tracked`](https://github.com/brandon-behring/causal_inference_mastery/issues?q=is%3Aissue+is%3Aopen+label%3Atracked).
@@ -267,5 +284,5 @@ pytest tests/validation/audit/test_codex_bugs.py -v
 ---
 
 **Last Audit**: Session 158 (2025-12-28) - Comprehensive repository audit
-**Last Fix**: 2026-12-21 - BUG-13 to BUG-19
+**Last Fix**: 2026-12-22 - BUG-20
 **Bug Discovery**: Session 147 (2025-12-27) - Time series validation

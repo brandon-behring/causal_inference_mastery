@@ -4879,24 +4879,10 @@ def julia_direct_lingam(
     else:
         result = jl.direct_lingam(jl_data)
 
-    # Extract DAG adjacency
-    dag_adj = np.array(
-        [
-            [int(result.dag.adjacency[i, j]) for j in range(1, n_vars + 1)]
-            for i in range(1, n_vars + 1)
-        ]
-    )
-
-    # Extract causal order (convert to 0-indexed)
-    causal_order = [int(result.causal_order[i]) - 1 for i in range(1, n_vars + 1)]
-
-    # Extract adjacency matrix (weighted)
-    adj_matrix = np.array(
-        [
-            [float(result.adjacency_matrix[i, j]) for j in range(1, n_vars + 1)]
-            for i in range(1, n_vars + 1)
-        ]
-    )
+    # Extract the DAG, the causal order (convert to 0-indexed) and the weighted adjacency
+    dag_adj = np.array(result.dag.adjacency)
+    causal_order = [int(i) - 1 for i in result.causal_order]
+    adj_matrix = np.array(result.adjacency_matrix)
 
     return {
         "dag_adjacency": dag_adj,

@@ -179,7 +179,7 @@ cd julia/test/rct && julia --project=../.. -e 'include("test_simple_ate.jl")'   
 cd julia/test/rdd && julia --project=../.. runtests.jl                          # a folder with a runner
 ```
 
-**State** (December 2026): of 62 runs, one for each folder with a `runtests.jl` and one for each other test file, 49 pass. [#14](https://github.com/brandon-behring/causal_inference_mastery/issues/14) lists the failures. `Pkg.test("CausalEstimators")` stops at the first of them.
+**State** (December 2026): of 62 runs, one for each folder with a `runtests.jl` and one for each other test file, 50 pass. [#14](https://github.com/brandon-behring/causal_inference_mastery/issues/14) lists the failures. `Pkg.test("CausalEstimators")` stops at the first of them.
 
 **Coverage**: ~95% for core estimators, 100% for error handling
 
