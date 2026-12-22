@@ -34,7 +34,7 @@ Copy/paste-ready commands and quick lookups for causal_inference_mastery.
 
 ```bash
 # Full test suite with coverage
-pytest tests/ --cov=src/causal_inference --cov-report=term-missing --cov-fail-under=90
+pytest tests/ --cov=src/causal_inference --cov-report=term-missing
 
 # Fast tests (skip slow/Monte Carlo)
 pytest tests/ -m "not slow"
@@ -68,13 +68,13 @@ cd julia && julia --project test/runtests.jl --verbose
 
 ```bash
 # Format Python
-black src/ tests/
+pre-commit run ruff-format --all-files
 
 # Lint Python
-ruff src/ tests/
+pre-commit run ruff-check --all-files
 
-# Type check
-mypy src/
+# Type check (does not pass yet)
+pre-commit run mypy --hook-stage manual --all-files
 
 # All pre-commit hooks
 pre-commit run --all-files
