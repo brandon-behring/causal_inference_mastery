@@ -53,12 +53,12 @@ GMM minimizes:
 Q(β) = (Z'û)'W(Z'û)
 ```
 
-where û = Y - βD and W is the weighting matrix.
+where û = Y - β₀ - βD - X'γ, Z holds the constant, the instruments and the covariates, and W is
+the weighting matrix.
 
 ## Two-Step Efficient GMM
 
-**Step 1**: Initial estimate with W = I
-- β̂₁ = (D'P_Z D)⁻¹ D'P_Z Y (equivalent to 2SLS)
+**Step 1**: Initial estimate: 2SLS
 - Obtain residuals û₁
 
 **Step 2**: Optimal weighting
@@ -67,15 +67,16 @@ where û = Y - βD and W is the weighting matrix.
 
 ## Asymptotic Variance
 
-V = (D'ZWZ'D/n)⁻¹
+V = (G'WG)⁻¹ G'WSWG (G'WG)⁻¹ / n, where G = Z'[1 D X]/n and S is the covariance of the moments at
+the final residuals
 
-Standard errors: se = sqrt(diag(V)/n)
+Standard errors: se = sqrt(diag(V))
 
 ## Hansen J Test
 
 Overidentification test (K > L):
 ```
-J = n * (Z'û)'W(Z'û) ~ χ²(K - L)
+J = (Z'û)'W(Z'û) / n ~ χ²(K - L)
 ```
 
 Under H₀ (instruments exogenous), J has chi-squared distribution.
@@ -182,13 +183,12 @@ Estimate treatment effect using Generalized Method of Moments.
 # Algorithm
 
 1. **Step 1 - Initial Estimate**:
-   - Use identity weighting (W = I)
-   - Equivalent to 2SLS: β̂₁ = (D'P_Z D)⁻¹ D'P_Z Y
+   - 2SLS for all coefficients: intercept, β and those of X
    - Obtain residuals û₁
 
 2. **Step 2 - Optimal Weighting**:
    - Construct W based on estimator.weighting
-   - :identity → W = I (stop at step 1)
+   - :identity → stop at step 1
    - :optimal → W = (Z'Ω̂Z/n)⁻¹ where Ω̂ = diag(û₁²)
    - :hac → W = S⁻¹ with Newey-West HAC matrix
 
@@ -197,12 +197,12 @@ Estimate treatment effect using Generalized Method of Moments.
    - β̂_GMM minimizes (Z'û)'W(Z'û)
 
 4. **Inference**:
-   - Asymptotic variance: V = (D'ZWZ'D/n)⁻¹
-   - Standard errors: se = sqrt(diag(V)/n)
+   - Asymptotic variance: V = (G'WG)⁻¹ G'WSWG (G'WG)⁻¹ / n
+   - Standard errors: se = sqrt(diag(V))
    - Confidence intervals
 
 5. **Hansen J Test**:
-   - J = n * (Z'û)'W(Z'û)
+   - J = (Z'û)'W(Z'û) / n
    - p-value from χ²(K - L)
 
 # Example
@@ -235,24 +235,27 @@ function solve(problem::IVProblem{T,P}, estimator::GMM) where {T<:Real,P<:NamedT
     is_weak, weak_warning = weak_iv_warning(fstat, cd_stat, K)
 
     # ========================================================================
-    # Step 1: Initial Estimate (Identity Weighting = 2SLS)
+    # Step 1: Initial Estimate (2SLS)
     # ========================================================================
 
-    # Build instrument matrix: [1 Z X]
-    if isnothing(X)
-        Z_full = hcat(ones(T, n), Z)
-    else
-        Z_full = hcat(ones(T, n), Z, X)
-    end
+    # Regressors [1 D X] and instruments [1 Z X]: the intercept and the coefficients of X are
+    # estimated together with β. Both are replaced by a basis of the same columns, which leaves β,
+    # the residuals and J unchanged, also if X has redundant columns or a large mean.
+    partial_out, instruments, _, covariates = _iv_projections(Z, X)
+    ỹ, d̃ = partial_out(y), partial_out(d)
+    constant = fill(1 / sqrt(n), n)
+    DX = hcat(constant, d̃ / norm(d̃), covariates)
+    Z_full = hcat(constant, instruments, covariates)
 
-    # Projection matrix: P_Z = Z_full(Z_full'Z_full)^(-1)Z_full'
-    P_Z = Z_full * ((Z_full' * Z_full) \ Z_full')
+    # Moments: Z'(Y - DX θ) / n = g_y - G θ, minimized in the norm of a weighting matrix W
+    G = Z_full' * DX / n
+    g_y = Z_full' * ỹ / n
+    gmm_coef(W) = (G' * W * G) \ (G' * W * g_y)
 
-    # Initial estimate: β̂₁ = (D'P_Z D)^(-1) D'P_Z Y
-    β_init = (d' * P_Z * d) \ (d' * P_Z * y)
-
-    # Initial residuals
-    û_init = y - β_init * d
+    # Initial estimate and residuals: 2SLS, whose weighting matrix is the identity for a basis
+    θ_init = gmm_coef(I)
+    β_init = θ_init[2] / norm(d̃)
+    û_init = ỹ - DX * θ_init
 
     # ========================================================================
     # Step 2-3: Compute Weighting and Estimate
@@ -293,47 +296,43 @@ function solve(problem::IVProblem{T,P}, estimator::GMM) where {T<:Real,P<:NamedT
         )
     end
 
-    # Compute optimal weighting matrix
-    W = if estimator.weighting == :optimal
-        # Optimal weighting: W = (Z'ΩZ/n)^(-1)
-        Omega = Diagonal(û_init .^ 2)
-        S = (Z_full' * Omega * Z_full) / n
-        inv(S)
-    else  # :hac
-        # HAC weighting (Newey-West)
-        bw = isnothing(estimator.bandwidth) ? _auto_bandwidth(n) : estimator.bandwidth
-        S_hac = _newey_west_cov(Z_full, û_init, bw, estimator.kernel)
-        inv(S_hac)
+    # Covariance of the moments for given residuals
+    function moment_cov(û)
+        if estimator.weighting == :optimal
+            return (Z_full' * Diagonal(û .^ 2) * Z_full) / n
+        else  # :hac (Newey-West)
+            bw = isnothing(estimator.bandwidth) ? _auto_bandwidth(n) : estimator.bandwidth
+            return _newey_west_cov(Z_full, û, bw, estimator.kernel)
+        end
     end
 
-    # GMM estimation with optimal weighting
-    # For GMM: minimize (Z'û)'W(Z'û)
-    # FOC: D'Z W Z'û = 0
-    # Solution: β̂ = (D'Z W Z'D)^(-1) D'Z W Z'Y
-
-    # Numerator: D'Z W Z'Y
-    numerator = d' * Z_full * W * Z_full' * y
-
-    # Denominator: D'Z W Z'D
-    denominator = d' * Z_full * W * Z_full' * d
-
-    # GMM estimate
-    β_gmm = numerator / denominator
+    # Optimal weighting: the inverse of that covariance at the initial residuals. It is singular if
+    # a combination of the moments has no noise. A covariate that marks one observation does that:
+    # it makes the residual of this observation zero.
+    S = moment_cov(û_init)
+    rank(S; rtol=_rounding_level(Float64)) == size(S, 1) || throw(
+        ArgumentError(
+            "The covariance of the moments is singular, so it cannot weight them. Does a " *
+            "covariate mark a single observation, or has the outcome no noise? TSLS() works.",
+        ),
+    )
+    W = inv(S)
+    θ_gmm = gmm_coef(W)
+    β_gmm = θ_gmm[2] / norm(d̃)
 
     # GMM residuals
-    û_gmm = y - β_gmm * d
+    û_gmm = ỹ - DX * θ_gmm
 
     # ========================================================================
     # Inference
     # ========================================================================
 
-    # Asymptotic variance for GMM: V = n * (D'ZWZ'D)^{-1}
-    # Derivation: Var(β̂) = (1/n) * (G'WG)^{-1} where G = -Z'D/n
-    # So V = (1/n) * ((D'Z/n)'W(D'Z/n))^{-1} = n * (D'ZWZ'D)^{-1}
-    DZW = d' * Z_full * W * Z_full' * d
-    V = n / DZW
+    # V = (G'WG)^(-1) G'WSWG (G'WG)^(-1) / n, with S at the final residuals
+    bread = inv(G' * W * G)
+    V = bread * (G' * W * moment_cov(û_gmm) * W * G) * bread / n
 
-    se_gmm = sqrt(V)
+    # Standard error for treatment effect (2nd parameter, after intercept)
+    se_gmm = sqrt(V[2, 2]) / norm(d̃)
 
     # Confidence interval
     z_crit = quantile(Normal(0, 1), 1 - alpha / 2)
@@ -351,7 +350,7 @@ function solve(problem::IVProblem{T,P}, estimator::GMM) where {T<:Real,P<:NamedT
     overid_pvalue, J_stat = if K > 1  # Overidentified (K instruments > L=1 endogenous)
         # Hansen J statistic: J = (1/n) * û'Z W Z'û
         # where Z includes all instruments (intercept + excluded instruments + covariates)
-        moment_full = Z_full' * û_gmm  # Dimension: (K+1+p) × 1
+        moment_full = Z_full' * û_gmm  # Dimension: (K+1+rank(X)) × 1
         J = (moment_full' * W * moment_full) / n
 
         # Degrees of freedom: K - L where:
@@ -392,7 +391,7 @@ function solve(problem::IVProblem{T,P}, estimator::GMM) where {T<:Real,P<:NamedT
         "GMM-HAC"
     end
 
-    return IVSolution(
+    return IVSolution{T}(
         β_gmm,
         se_gmm,
         ci_lower,

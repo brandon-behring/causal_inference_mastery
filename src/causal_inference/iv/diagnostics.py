@@ -15,12 +15,13 @@ References
 - Angrist & Pischke (2009). Mostly Harmless Econometrics, Section 4.6.
 """
 
-from typing import Dict, Literal, Optional, Tuple
+from typing import Callable, Dict, Literal, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-import scipy.stats as stats
-import statsmodels.api as sm
+from scipy import linalg, stats
+
+from ..utils.validation import validate_iv_inputs
 
 
 # Stock-Yogo (2005) Critical Values for Weak Instrument Test
@@ -161,6 +162,102 @@ def classify_instrument_strength(
     return classification, critical_value, interpretation
 
 
+def _as_matrices(
+    Y: np.ndarray, D: np.ndarray, Z: np.ndarray, X: Optional[np.ndarray]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, Optional[np.ndarray]]:
+    """Convert the inputs to float arrays, all but Y with two dimensions, and validate them."""
+    if X is not None and np.size(X) == 0:
+        X = None
+    Y = np.asarray(Y, dtype=float).flatten()
+    D, Z, X = (
+        None if A is None else np.asarray(A, dtype=float).reshape(len(A), -1) for A in (D, Z, X)
+    )
+    validate_iv_inputs(Y, D, Z, X)
+    return Y, D, Z, X
+
+
+# The share of its length below which a column counts as zero. The rounding errors of a column are
+# proportional to its length, whatever the number of rows. What they leave of a column that is zero
+# in exact arithmetic is less than 10 eps, so 100 eps is a safe limit.
+_ROUNDING_LEVEL = 100 * np.finfo(float).eps
+
+
+def _basis(A: np.ndarray, reference: np.ndarray) -> np.ndarray:
+    """
+    Orthonormal basis of the columns of A, which is `reference` with other columns partialled out.
+
+    A column is redundant, and adds nothing to the basis, if it is zero up to rounding, compared
+    with its length in `reference`, once the columns kept before it are partialled out.
+    """
+    lengths = np.linalg.norm(reference, axis=0)
+    Q, R, _ = linalg.qr(A / np.where(lengths > 0, lengths, 1), mode="economic", pivoting=True)
+    return Q[:, np.abs(np.diag(R)) > _ROUNDING_LEVEL]
+
+
+def _iv_projections(
+    Z: np.ndarray, X: Optional[np.ndarray]
+) -> tuple[Callable[[np.ndarray], np.ndarray], np.ndarray, int]:
+    """
+    The projections behind the weak-instrument statistics.
+
+    Returns
+    -------
+    partial_out : callable
+        Residuals of the columns of an array after a regression on the constant and the controls X.
+    instruments : ndarray, shape (n, q)
+        Orthonormal basis of partial_out(Z).
+    df : int
+        n - q - rank(X) - 1
+
+    Raises
+    ------
+    ValueError
+        If there are too few observations, or if the instruments are collinear, with each other or
+        with the controls.
+    """
+    n, q = Z.shape
+    controls = np.zeros((n, 0)) if X is None else _basis(X - X.mean(axis=0), X)
+
+    def partial_out(A: np.ndarray) -> np.ndarray:
+        centered = A - A.mean(axis=0)
+        return centered - controls @ (controls.T @ centered)
+
+    df = n - q - controls.shape[1] - 1
+    if df <= 0:
+        raise ValueError(
+            f"{n} observations are too few for {q} instruments and "
+            f"{0 if X is None else X.shape[1]} controls."
+        )
+    instruments = _basis(partial_out(Z), Z)
+    if instruments.shape[1] < q:
+        raise ValueError("The instruments are collinear, with each other or with the controls.")
+    return partial_out, instruments, df
+
+
+def _split_moments(V: np.ndarray, instruments: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return V'P_Z V and V'(I - P_Z)V: the part that the instruments explain, and the rest."""
+    loadings = instruments.T @ V
+    residuals = V - instruments @ loadings
+    return loadings.T @ loadings, residuals.T @ residuals
+
+
+def _f_statistic(explained: float, unexplained: float) -> float:
+    """Ratio of two mean squares. 0 / 0 is 0: rounding errors alone are no evidence."""
+    if explained <= 0:
+        return 0.0
+    return float(explained / unexplained) if unexplained > 0 else np.inf
+
+
+def _partial_out_treatment(
+    partial_out: Callable[[np.ndarray], np.ndarray], D: np.ndarray
+) -> np.ndarray:
+    """Partial out the constant and the controls, and check that D still varies."""
+    D_partialled = partial_out(D)
+    if np.any(np.linalg.norm(D_partialled, axis=0) <= _ROUNDING_LEVEL * np.linalg.norm(D, axis=0)):
+        raise ValueError("D does not vary once the controls are partialled out.")
+    return D_partialled
+
+
 def cragg_donald_statistic(
     Y: np.ndarray,
     D: np.ndarray,
@@ -194,14 +291,13 @@ def cragg_donald_statistic(
     -----
     The Cragg-Donald statistic is defined as:
 
-        CD = (n - k - q) / q × min eigenvalue of (Π̂' Z'Z Π̂ / σ̂²)
+        CD = min eigenvalue of Σ̂⁻¹ (D' P_Z D / q)
 
-    where:
-    - Π̂ is the matrix of first-stage coefficients (q × p)
-    - σ̂² is the residual variance from first stage
-    - n is sample size, k is number of controls, q is number of instruments
+    where the constant and the controls are partialled out of D and Z, and:
+    - P_Z is the projection onto the q instruments
+    - Σ̂ is the residual covariance matrix of the first stage, with n - q - k - 1 degrees of freedom
 
-    For just-identified case (q = p = 1), CD reduces to F-statistic.
+    With one endogenous variable, CD is the first-stage F-statistic.
 
     References
     ----------
@@ -210,75 +306,26 @@ def cragg_donald_statistic(
 
     Examples
     --------
-    >>> n = 1000
-    >>> Z = np.random.normal(0, 1, (n, 2))  # 2 instruments
-    >>> D = Z @ [0.5, 0.3] + np.random.normal(0, 1, (n, 2))  # 2 endogenous
-    >>> Y = D @ [0.2, 0.1] + np.random.normal(0, 1, n)
-    >>> cd = cragg_donald_statistic(Y, D, Z)
-    >>> cd > 10  # Check if instruments are strong
+    >>> import numpy as np
+    >>> from causal_inference.iv import cragg_donald_statistic
+    >>> rng = np.random.default_rng(42)
+    >>> Z = rng.normal(size=(1000, 2))  # 2 instruments
+    >>> D = Z @ [[0.5, 0.1], [0.1, 0.4]] + rng.normal(size=(1000, 2))  # 2 endogenous
+    >>> Y = D @ [0.2, 0.1] + rng.normal(size=1000)
+    >>> print(f"Cragg-Donald: {cragg_donald_statistic(Y, D, Z):.1f}")
+    Cragg-Donald: 50.1
     """
-    # Convert to arrays
-    D = np.asarray(D)
-    Z = np.asarray(Z)
-    X = np.asarray(X) if X is not None else None
+    _, D, Z, X = _as_matrices(Y, D, Z, X)
+    partial_out, instruments, df = _iv_projections(Z, X)
+    # The statistic depends only on the space of the endogenous variables, so a basis will do
+    basis = _basis(_partial_out_treatment(partial_out, D), D)
+    if basis.shape[1] < D.shape[1]:
+        raise ValueError("The endogenous variables are collinear, given the controls.")
+    explained, unexplained = _split_moments(basis, instruments)
 
-    # Ensure 2D
-    if D.ndim == 1:
-        D = D.reshape(-1, 1)
-    if Z.ndim == 1:
-        Z = Z.reshape(-1, 1)
-
-    n = D.shape[0]
-    p = D.shape[1]  # Number of endogenous
-    q = Z.shape[1]  # Number of instruments
-
-    # Construct first-stage design matrix: [Z, X] or just Z
-    if X is not None:
-        ZX = np.column_stack([Z, X])
-        k = X.shape[1]
-    else:
-        ZX = Z
-        k = 0
-
-    # Add constant
-    ZX = sm.add_constant(ZX, has_constant="add")
-
-    # First-stage regression: D ~ Z + X
-    # Fit for each endogenous variable
-    Pi_hat = []  # Coefficients on instruments
-    sigma_sq_sum = 0.0
-
-    for j in range(p):
-        model = sm.OLS(D[:, j], ZX)
-        result = model.fit()
-
-        # Extract coefficients on instruments (exclude constant and controls)
-        pi_j = result.params[1 : q + 1]
-        Pi_hat.append(pi_j)
-
-        # Residual variance
-        sigma_sq_sum += result.scale
-
-    Pi_hat = np.column_stack(Pi_hat)  # Shape: (q, p)
-    sigma_sq = sigma_sq_sum / p  # Average residual variance
-
-    # Cragg-Donald statistic
-    # CD = (n - k - q) / q × min eigenvalue of (Π̂' (Z'Z/n) Π̂ / σ̂²)
-
-    # Compute Z'Z/n (sample covariance)
-    ZtZ_over_n = (Z.T @ Z) / n
-
-    # Compute Π̂' (Z'Z/n) Π̂
-    M = Pi_hat.T @ ZtZ_over_n @ Pi_hat / sigma_sq
-
-    # Minimum eigenvalue
-    eigenvalues = np.linalg.eigvalsh(M)
-    min_eigenvalue = eigenvalues.min()
-
-    # Cragg-Donald statistic
-    cd_stat = ((n - k - q) / q) * min_eigenvalue
-
-    return cd_stat
+    # The combination v that the instruments explain least. explained + unexplained is the identity
+    v = linalg.eigh(unexplained)[1][:, -1]
+    return _f_statistic(v @ explained @ v / Z.shape[1], v @ unexplained @ v / df)
 
 
 def anderson_rubin_test(
@@ -287,7 +334,6 @@ def anderson_rubin_test(
     Z: np.ndarray,
     X: Optional[np.ndarray] = None,
     alpha: float = 0.05,
-    n_grid: int = 100,
 ) -> Tuple[float, float, Tuple[float, float]]:
     """
     Anderson-Rubin test and confidence interval for IV regression.
@@ -307,17 +353,17 @@ def anderson_rubin_test(
         Exogenous controls.
     alpha : float, default=0.05
         Significance level (default: 95% CI).
-    n_grid : int, default=100
-        Number of grid points for CI inversion.
 
     Returns
     -------
     ar_statistic : float
-        Anderson-Rubin test statistic (chi-squared distributed).
+        Anderson-Rubin test statistic for H₀: β = 0 (F-distributed).
     p_value : float
         P-value for test of H₀: β = 0.
     ci : tuple of (float, float)
-        (1 - alpha) confidence interval for treatment effect.
+        (1 - alpha) confidence interval for treatment effect. It is (-inf, inf) if the confidence
+        set is unbounded, and (nan, nan) if the set is empty. An unbounded set can be every β
+        outside an interval, so (-inf, inf) can contain 0 although p_value < alpha.
 
     Notes
     -----
@@ -326,13 +372,17 @@ def anderson_rubin_test(
     instruments Z.
 
     AR statistic:
-        AR(β₀) = (Y - β₀ D)' P_Z (Y - β₀ D) / σ̂²
+        AR(β₀) = [ũ' P_Z ũ / q] / [ũ' (I - P_Z) ũ / (n - q - k - 1)],  ũ = Y - β₀ D
 
-    where P_Z = Z(Z'Z)⁻¹Z' is the projection matrix onto instruments.
+    where the constant and the k controls are partialled out of Y, D and Z, and P_Z is the
+    projection onto the q instruments. It is the F statistic of the instruments in the regression
+    of Y - β₀ D on the constant, the controls and the instruments. Redundant controls do not count.
 
-    Under H₀ and weak instruments, AR(β₀) ~ χ²(q) where q = number of instruments.
+    Under H₀, AR(β₀) ~ F(q, n - q - k - 1), however weak the instruments are.
 
-    The confidence interval inverts the AR test: CI = {β : AR(β) <= χ²_α(q)}.
+    The confidence set {β : AR(β) <= F_{1-α}(q, n - q - k - 1)} solves a quadratic inequality. If
+    the first-stage F does not exceed that critical value either, the set is unbounded: every β, or
+    every β outside an interval. If no β fits the instruments, the set is empty.
 
     **Important**: AR test is robust to weak instruments but has lower power
     than 2SLS when instruments are strong.
@@ -345,125 +395,60 @@ def anderson_rubin_test(
 
     Examples
     --------
-    >>> n = 500
-    >>> Z = np.random.normal(0, 1, n)
-    >>> D = 0.1 * Z + np.random.normal(0, 1, n)  # Weak instrument
-    >>> Y = 0.5 * D + np.random.normal(0, 1, n)
+    >>> import numpy as np
+    >>> from causal_inference.iv import anderson_rubin_test
+    >>> rng = np.random.default_rng(42)
+    >>> Z = rng.normal(size=500)
+    >>> D = 0.15 * Z + rng.normal(size=500)  # Weak instrument
+    >>> Y = 0.5 * D + rng.normal(size=500)
     >>> ar_stat, p_val, ci = anderson_rubin_test(Y, D, Z)
     >>> print(f"AR CI: [{ci[0]:.2f}, {ci[1]:.2f}]")
-    AR CI: [0.12, 0.88]  # Wide CI due to weak instrument
+    AR CI: [0.20, 2.25]
     """
-    # Convert to arrays
-    Y = np.asarray(Y).flatten()
-    D = np.asarray(D).flatten()
-    Z = np.asarray(Z)
-    X = np.asarray(X) if X is not None else None
+    if not 0 < alpha < 1:
+        raise ValueError(f"alpha must be between 0 and 1, got {alpha}.")
+    Y, D, Z, X = _as_matrices(Y, D, Z, X)
+    if D.shape[1] > 1:
+        raise ValueError(f"One endogenous variable is supported, got {D.shape[1]}.")
 
-    # Ensure Z is 2D
-    if Z.ndim == 1:
-        Z = Z.reshape(-1, 1)
-
-    n = len(Y)
+    partial_out, instruments, df = _iv_projections(Z, X)
     q = Z.shape[1]
+    Y, D = partial_out(Y), _partial_out_treatment(partial_out, D[:, 0])
 
-    # Construct design matrix: [Z, X] or just Z
-    if X is not None:
-        ZX = np.column_stack([Z, X])
-        k = X.shape[1]  # Number of controls
-    else:
-        ZX = Z
-        k = 0
-
-    # Add constant for reduced form regression
-    ZX_with_const = sm.add_constant(ZX, has_constant="add")
-
-    # BUG-4 FIX: Projection matrix must use residualized instruments when X present
-    # When controls X exist, we need: Z_perp = Z - X(X'X)⁻¹X'Z
-    # Then: P_Z = Z_perp (Z_perp'Z_perp)⁻¹ Z_perp'
-    # Without this, the AR test is invalid when instruments correlate with controls.
-    if X is not None and X.shape[1] > 0:
-        # Residualize Z on X: Z_perp = M_X @ Z where M_X = I - P_X
-        X_with_const = sm.add_constant(X, has_constant="add")
-        XtX_inv = np.linalg.inv(X_with_const.T @ X_with_const)
-        P_X = X_with_const @ XtX_inv @ X_with_const.T
-        Z_perp = Z - P_X @ Z
-
-        # Projection onto residualized instruments
-        ZtZ_inv = np.linalg.inv(Z_perp.T @ Z_perp)
-        P_Z = Z_perp @ ZtZ_inv @ Z_perp.T
-    else:
-        # No controls - use Z directly
-        ZtZ_inv = np.linalg.inv(Z.T @ Z)
-        P_Z = Z @ ZtZ_inv @ Z.T
-
-    # Compute residual variance from unrestricted reduced form Y ~ Z + X
-    # This is fixed across all β values
-    model_unrestricted = sm.OLS(Y, ZX_with_const)
-    result_unrestricted = model_unrestricted.fit()
-
-    # Residual sum of squares from unrestricted model
-    ssr_unrestricted = result_unrestricted.ssr
-    df_unrestricted = n - (q + k + 1)  # n - (instruments + controls + constant)
-    sigma_sq = ssr_unrestricted / df_unrestricted
-
-    # Helper function: Compute AR statistic for given β
-    def ar_statistic_beta(beta: float) -> float:
-        """
-        Compute AR(β) for given β.
-
-        Formula: AR(β) = (1/q) × [ũ' P_Z ũ] / σ̂² ~ χ²(q)
-        where:
-        - ũ = Y - βD (residuals under H₀: β = β₀)
-        - σ̂² = residual variance from unrestricted reduced form Y ~ Z + X
-
-        This is the standard formulation from Angrist & Pischke (2009, Section 4.6.3)
-        and Andrews, Moreira & Stock (2006).
-        """
-        # Reduced-form residuals under H₀: β = beta
-        u_tilde = Y - beta * D
-
-        # AR statistic
-        ar = (1.0 / q) * (u_tilde.T @ P_Z @ u_tilde) / sigma_sq
-        return ar
+    # Y - βD = U + (center - β)D, where U is the OLS residual. The moments of U and D, each brought
+    # to unit length, keep their digits in any unit, however small the noise in Y or in D.
+    center = float(D @ Y / (D @ D))
+    U = Y - center * D
+    length_U, length_D = np.linalg.norm(U), np.linalg.norm(D)
+    if length_U <= len(Y) * np.finfo(float).eps * np.linalg.norm(Y):
+        U, length_U = np.zeros_like(U), 0.0  # Y is an exact linear function of D
+    scale = float(length_U / length_D)
+    moments = _split_moments(np.column_stack([U / (length_U or 1.0), D / length_D]), instruments)
+    explained, unexplained = moments[0] / q, moments[1] / df
 
     # Test H₀: β = 0
-    ar_stat_zero = ar_statistic_beta(0.0)
-    p_value = 1 - stats.chi2.cdf(ar_stat_zero, df=q)
+    v = np.array([scale, center])
+    ar_stat_zero = _f_statistic(v @ explained @ v, v @ unexplained @ v)
+    p_value = float(stats.f.sf(ar_stat_zero, q, df))
 
-    # Invert AR test to find confidence interval
-    # CI = {β : AR(β) <= χ²_α(q)}
-    chi2_critical = stats.chi2.ppf(1 - alpha, df=q)
+    # Invert the test. With β = center + scale * δ, AR(β) <= critical value is the quadratic
+    # inequality c_dd δ² - 2 c_ud δ + c_uu <= 0
+    c = explained - stats.f.ppf(1 - alpha, q, df) * unexplained
+    c_uu, c_ud, c_dd = c[0, 0], c[0, 1], c[1, 1]
+    discriminant = c_ud**2 - c_uu * c_dd
 
-    # Grid search to find CI bounds
-    # Start with rough bounds from 2SLS estimate
-    from .two_stage_least_squares import TwoStageLeastSquares
-
-    iv = TwoStageLeastSquares(inference="standard")
-    iv.fit(Y, D, Z, X)
-    beta_2sls = iv.coef_[0]
-    se_2sls = iv.se_[0]
-
-    # Search grid: β_2sls ± 20 SE (wider for over-identified/weak IV cases)
-    beta_min = beta_2sls - 20 * se_2sls
-    beta_max = beta_2sls + 20 * se_2sls
-    beta_grid = np.linspace(beta_min, beta_max, n_grid)
-
-    ar_stats = np.array([ar_statistic_beta(b) for b in beta_grid])
-
-    # Find where AR(β) crosses critical value
-    in_ci = ar_stats <= chi2_critical
-
-    if not in_ci.any():
-        # CI is empty (very rare, instruments may be invalid)
-        ci_lower = np.nan
-        ci_upper = np.nan
+    if c_dd <= 0:
+        ci = (-np.inf, np.inf)
+    elif discriminant < 0:
+        ci = (np.nan, np.nan)
     else:
-        # Find bounds
-        ci_indices = np.where(in_ci)[0]
-        ci_lower = beta_grid[ci_indices.min()]
-        ci_upper = beta_grid[ci_indices.max()]
+        middle, half_width = c_ud / c_dd, np.sqrt(discriminant) / c_dd
+        ci = (
+            float(center + scale * (middle - half_width)),
+            float(center + scale * (middle + half_width)),
+        )
 
-    return ar_stat_zero, p_value, (ci_lower, ci_upper)
+    return ar_stat_zero, p_value, ci
 
 
 def weak_instrument_summary(

@@ -328,6 +328,28 @@ end
         end
     end
 
+    @testset "cond_pvalue is P(LR > m | QT = qT)" begin
+        # By definition: S ~ N(0, I_k) and a fixed T with T'T = qT
+        rng = MersenneTwister(1)
+        for k in (2, 3, 5), qT in (0.5, 5.0, 50.0)
+            S = randn(rng, 200_000, k)
+            qS = vec(sum(abs2, S, dims=2))
+            qST = sqrt(qT) .* S[:, 1]
+            lr = (qS .- qT .+ sqrt.((qS .- qT) .^ 2 .+ 4 .* qST .^ 2)) ./ 2
+            for m in (1.0, 3.84, 8.0)
+                @test cond_pvalue(m, qT, k, 10^6) ≈ mean(lr .> m) atol = 0.006
+            end
+        end
+    end
+
+    @testset "cond_pvalue at the limits of qT, also with few degrees of freedom" begin
+        # At qT = 0, LR is QS, k times an F(k, df) variable. At qT = Inf it is a squared t variable.
+        for k in (2, 3, 5), df in (5, 10, 100), m in (0.5, 4.0, 20.0)
+            @test cond_pvalue(m, 0.0, k, df) ≈ ccdf(FDist(k, df), m / k) rtol = 1e-8
+            @test cond_pvalue(m, Inf, k, df) ≈ ccdf(FDist(1, df), m) rtol = 1e-6
+        end
+    end
+
     @testset "cond_pvalue k=1 matches F distribution" begin
         # For k=1, CLR reduces to F distribution
         m = 5.0
@@ -369,6 +391,16 @@ end
 
         # Should be close to nominal alpha (allow 2-8% range due to variance)
         @test 0.02 <= type_i_error <= 0.12
+    end
+
+    @testset "Type I error rate near nominal ($k instruments, π = $π)" for k in (2, 5), π in (0.05, 0.3)
+        n_sims = 1000
+        rejections = count(1:n_sims) do seed
+            Y, D, Z = generate_iv_data(n=200, π=π, β=1.0, ρ=0.8, k=k, seed=seed)
+            clr_test_statistic(Y, D, Z, nothing, 1.0).p_value < 0.05
+        end
+
+        @test 0.02 <= rejections / n_sims <= 0.08
     end
 
     @testset "Type I error rate near nominal (weak instruments)" begin

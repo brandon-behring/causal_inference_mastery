@@ -17,7 +17,7 @@ using QuadGK  # For numerical integration
 using SpecialFunctions  # For beta function
 
 """
-    cond_pvalue(m::Real, qT::Real, k::Int, df::Int; eps::Float64=0.02)
+    cond_pvalue(m::Real, qT::Real, k::Int, df::Int)
 
 Compute the conditional p-value for the CLR test.
 
@@ -28,21 +28,24 @@ The conditional p-value is: P(LR > m | QT = qT)
 - `qT`: Conditioning value of the QT statistic
 - `k`: Number of instruments (k ≥ 1)
 - `df`: Degrees of freedom (n - p - L, where p = exogenous, L = endogenous)
-- `eps`: Numerical stability parameter for k ≥ 4 case (default 0.02)
 
 # Returns
 - `pval`: Conditional p-value in [0, 1]
 
 # Theory
-For k=1 instruments, the LR statistic follows an F distribution.
-For k≥2, the p-value is computed via numerical integration following
-Andrews, Moreira, Stock (2006).
+For k=1 instruments, the LR statistic follows an F distribution. For k≥2, with θ on [0, π/2] and
+a density proportional to cos(θ)^(k-2) (Andrews, Moreira, Stock 2006),
+
+    P(LR > m | QT = qT) = E[ P(χ²_k > (qT + m) / (1 + qT sin(θ)² / m)) ]
+
+F(k, df) stands in for χ²_k / k, because the error covariance is estimated. This is an
+approximation: with 20 observations and 10 instruments the test at the 5% level rejects 8%.
 
 # References
 - Moreira, M. J. (2003). Econometrica 71, 1027-1048.
 - Andrews, D. W. K., Moreira, M. J., Stock, J. H. (2006). Econometrica 74, 715-752.
 """
-function cond_pvalue(m::Real, qT::Real, k::Int, df::Int; eps::Float64=0.02)
+function cond_pvalue(m::Real, qT::Real, k::Int, df::Int)
     # Input validation
     k < 1 && throw(ArgumentError("Number of instruments k must be ≥ 1, got $k"))
     df < 1 && throw(ArgumentError("Degrees of freedom df must be ≥ 1, got $df"))
@@ -51,51 +54,23 @@ function cond_pvalue(m::Real, qT::Real, k::Int, df::Int; eps::Float64=0.02)
     m ≤ 0 && return 1.0
     qT < 0 && return 1.0  # QT should be non-negative
 
+    # The statistic is infinite if the hypothesis contradicts a reduced form without noise
+    isinf(m) && return 0.0
+
     # Case k = 1: Simple F distribution
     if k == 1
         # Under H₀, LR ~ F(1, df)
         return 1.0 - cdf(FDist(1, df), m)
     end
 
-    # Case k = 2: Integration over [0, π/2]
-    if k == 2
-        result, _ = quadgk(0, π/2, rtol=1e-8) do x
-            pdf(Chisq(k), (qT + m) / (1 + qT * sin(x)^2 / m))
-        end
-        return (2/π) * result
+    # (qT + m) / (1 + qT sin(θ)² / m); the second form also holds for qT = Inf, a perfect first stage
+    threshold(s²) = qT < 1 ? (qT + m) / (1 + qT * s² / m) : (1 + m / qT) / (1 / qT + s² / m)
+
+    # Case k ≥ 2: average over θ. The weights cos(θ)^(k-2) integrate to B((k-1)/2, 1/2) / 2.
+    result, _ = quadgk(0, π/2, rtol=1e-10) do θ
+        ccdf(FDist(k, df), threshold(sin(θ)^2) / k) * cos(θ)^(k - 2)
     end
-
-    # Case k = 3: Integration over [0, 1]
-    if k == 3
-        result, _ = quadgk(0, 1, rtol=1e-8) do x
-            pdf(Chisq(k), (qT + m) / (1 + qT * x^2 / m))
-        end
-        return result
-    end
-
-    # Case k ≥ 4: Split integration for numerical stability
-    # Integrand: pdf(χ²_k, (qT + m)/(1 + qT*x²/m)) * (1-x²)^((k-3)/2)
-    k_local = k  # Capture k for closure
-
-    # Region 1: [0, 1-eps] - well-behaved
-    result1, _ = quadgk(0, 1-eps, rtol=1e-8) do x
-        arg = (qT + m) / (1 + qT * x^2 / m)
-        weight = (1 - x^2)^((k_local-3)/2)
-        pdf(Chisq(k_local), arg) * weight
-    end
-
-    # Region 2: [1-eps, 1] - looser tolerance near boundary
-    result2, _ = quadgk(1-eps, 1, rtol=1e-6) do x
-        arg = (qT + m) / (1 + qT * x^2 / m)
-        weight = (1 - x^2)^((k_local-3)/2)
-        pdf(Chisq(k_local), arg) * weight
-    end
-
-    # Normalization constant: Beta((k-1)/2, 1/2) = Γ((k-1)/2)*Γ(1/2) / Γ(k/2)
-    # For the integral of (1-x²)^((k-3)/2) over [0,1]
-    norm_const = beta((k-1)/2, 0.5) / 2  # Factor of 2 from [0,1] vs [-1,1]
-
-    return (result1 + result2) / norm_const
+    return result / (beta((k - 1) / 2, 0.5) / 2)
 end
 
 

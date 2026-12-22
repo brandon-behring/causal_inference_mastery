@@ -9,7 +9,6 @@ Validates:
 """
 
 import numpy as np
-import pytest
 
 from src.causal_inference.iv import (
     TwoStageLeastSquares,
@@ -219,13 +218,8 @@ class TestAndersonRubinTest:
         else:
             assert not zero_in_ci, "If p < 0.05, then 0 should NOT be in 95% CI"
 
-    @pytest.mark.skip(reason="AR test for over-identified case (q>1) needs refinement - see docs")
     def test_anderson_rubin_with_multiple_instruments(self, iv_over_identified):
-        """Test AR test with over-identified model (q > p).
-
-        Note: Current implementation works for just-identified case (q=1, p=1).
-        Over-identified case requires additional normalization - future enhancement.
-        """
+        """Test AR test with over-identified model (q > p)."""
         Y, D, Z, X, true_beta = iv_over_identified
 
         ar_stat, p_value, (ci_lower, ci_upper) = anderson_rubin_test(Y, D, Z, X)

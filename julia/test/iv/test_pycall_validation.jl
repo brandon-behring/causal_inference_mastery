@@ -12,13 +12,14 @@ Cross-language parity results:
 
 using Test
 using CausalEstimators
+using Distributions: TDist, ccdf
 using PyCall
 using Statistics
 using Random
 using LinearAlgebra
 
 # Add Python project root to sys.path
-pushfirst!(PyVector(pyimport("sys")."path"), "/home/brandon_behring/Claude/causal_inference_mastery")
+pushfirst!(PyVector(pyimport("sys")."path"), normpath(joinpath(@__DIR__, "..", "..", "..")))
 
 # Import Python IV modules
 const tsls_py = pyimport("src.causal_inference.iv.two_stage_least_squares")
@@ -449,7 +450,9 @@ const gmm_py = pyimport("src.causal_inference.iv.gmm")
 
         # P-value should be large (fail to reject null)
         @test solution_jl.p_value > 0.05
-        @test abs(solution_jl.p_value - py_model.p_values_[1]) < 1e-6
+        # Julia uses the normal distribution, Python the t distribution with n - 2 degrees of freedom
+        p_value_t = 2 * ccdf(TDist(n - 2), abs(solution_jl.estimate / solution_jl.se))
+        @test abs(p_value_t - py_model.p_values_[1]) < 1e-6
     end
 
 end

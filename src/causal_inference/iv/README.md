@@ -16,7 +16,7 @@ D = 2 * Z + np.random.normal(0, 1, n)  # Endogenous treatment
 Y = 0.5 * D + np.random.normal(0, 1, n)  # Outcome
 
 # Fit 2SLS with robust standard errors
-iv = TwoStageLeastSquares(inference='robust')
+iv = TwoStageLeastSquares(inference="robust")
 iv.fit(Y, D, Z)
 
 # View results
@@ -32,7 +32,7 @@ print(f"First-stage F-statistic: {iv.first_stage_f_stat_:.2f}")
 - **TwoStageLeastSquares**: Production 2SLS with correct standard errors
   - Standard (homoskedastic)
   - Robust (heteroskedasticity-robust)
-  - Clustered (multi-way clustering)
+  - Clustered (one-way)
 
 - **LIML**: Limited Information Maximum Likelihood
   - Less biased than 2SLS with weak instruments
@@ -71,7 +71,7 @@ print(f"First-stage F-statistic: {iv.first_stage_f_stat_:.2f}")
 from causal_inference.iv import TwoStageLeastSquares
 
 # Just-identified: 1 instrument, 1 endogenous variable
-iv = TwoStageLeastSquares(inference='robust')
+iv = TwoStageLeastSquares(inference="robust")
 iv.fit(Y, D, Z)
 
 # Check instrument strength
@@ -86,7 +86,7 @@ else:
 
 ```python
 # With control variables X
-iv = TwoStageLeastSquares(inference='robust')
+iv = TwoStageLeastSquares(inference="robust")
 iv.fit(Y, D, Z, X)
 
 # View summary table
@@ -100,7 +100,7 @@ print(summary)
 # Two instruments for one endogenous variable
 Z = np.column_stack([Z1, Z2])
 
-iv = TwoStageLeastSquares(inference='robust')
+iv = TwoStageLeastSquares(inference="robust")
 iv.fit(Y, D, Z, X)
 
 # Check overidentification
@@ -115,18 +115,16 @@ print(f"Overidentified: {iv.n_instruments_ > iv.n_endogenous_}")
 from causal_inference.iv import (
     classify_instrument_strength,
     anderson_rubin_test,
-    weak_instrument_summary
+    weak_instrument_summary,
 )
 
 # Fit 2SLS
-iv = TwoStageLeastSquares(inference='robust')
+iv = TwoStageLeastSquares(inference="robust")
 iv.fit(Y, D, Z)
 
 # Classify instrument strength
 classification, critical_value, interpretation = classify_instrument_strength(
-    f_statistic=iv.first_stage_f_stat_,
-    n_instruments=1,
-    n_endogenous=1
+    f_statistic=iv.first_stage_f_stat_, n_instruments=1, n_endogenous=1
 )
 
 print(f"Instrument classification: {classification}")
@@ -138,10 +136,7 @@ print(f"AR 95% CI: [{ci_lower:.3f}, {ci_upper:.3f}]")
 
 # Generate comprehensive diagnostic summary
 summary = weak_instrument_summary(
-    f_statistic=iv.first_stage_f_stat_,
-    n_instruments=1,
-    n_endogenous=1,
-    ar_ci=(ci_lower, ci_upper)
+    f_statistic=iv.first_stage_f_stat_, n_instruments=1, n_endogenous=1, ar_ci=(ci_lower, ci_upper)
 )
 print(summary)
 ```
@@ -177,10 +172,10 @@ print(f"Wald identity check: {gamma:.4f} ≈ {pi * beta:.4f}")
 ### 6. Clustered Standard Errors
 
 ```python
-# Multi-way clustering (e.g., by state and year)
-cluster_var = state_year_pairs  # shape (n, 2)
+# One cluster label per observation, for example its state
+cluster_var = states  # shape (n,)
 
-iv = TwoStageLeastSquares(inference='clustered', cluster_var=cluster_var)
+iv = TwoStageLeastSquares(inference="clustered", cluster_var=cluster_var)
 iv.fit(Y, D, Z, X)
 
 # Clustered SEs are larger than robust SEs
@@ -196,14 +191,14 @@ from causal_inference.iv import LIML
 # When instruments are weak (F < 10), use LIML
 # LIML is less biased than 2SLS but has higher variance
 
-liml = LIML(inference='robust')
+liml = LIML(inference="robust")
 liml.fit(Y, D, Z, X)
 
 print(f"LIML estimate: {liml.coef_[0]:.3f}")
 print(f"LIML kappa: {liml.kappa_:.3f}")  # LIML k-class parameter
 
 # Compare with 2SLS
-tsls = TwoStageLeastSquares(inference='robust')
+tsls = TwoStageLeastSquares(inference="robust")
 tsls.fit(Y, D, Z, X)
 
 print(f"2SLS estimate: {tsls.coef_[0]:.3f}")
@@ -218,7 +213,7 @@ from causal_inference.iv import Fuller
 # Fuller-1 is often recommended over LIML
 # Better finite-sample properties (lower MSE)
 
-fuller = Fuller(alpha_param=1.0, inference='robust')  # Fuller-1
+fuller = Fuller(alpha_param=1.0, inference="robust")  # Fuller-1
 fuller.fit(Y, D, Z, X)
 
 print(f"Fuller-1 estimate: {fuller.coef_[0]:.3f}")
@@ -226,7 +221,7 @@ print(f"Fuller kappa: {fuller.kappa_:.3f}")
 print(f"LIML kappa (unadjusted): {fuller.kappa_liml_:.3f}")
 
 # Fuller-4 is more conservative
-fuller4 = Fuller(alpha_param=4.0, inference='robust')
+fuller4 = Fuller(alpha_param=4.0, inference="robust")
 fuller4.fit(Y, D, Z, X)
 print(f"Fuller-4 estimate: {fuller4.coef_[0]:.3f}")
 ```
@@ -246,11 +241,11 @@ Z2 = np.random.normal(0, 1, n)
 Z3 = np.random.normal(0, 1, n)
 Z = np.column_stack([Z1, Z2, Z3])  # 3 instruments
 
-D = 2*Z1 + 1.5*Z2 + Z3 + np.random.normal(0, 1, n)
-Y = 0.5*D + np.random.normal(0, 1, n)
+D = 2 * Z1 + 1.5 * Z2 + Z3 + np.random.normal(0, 1, n)
+Y = 0.5 * D + np.random.normal(0, 1, n)
 
 # Fit two-step GMM (efficient)
-gmm = GMM(steps='two', inference='robust')
+gmm = GMM(steps="two", inference="robust")
 gmm.fit(Y, D, Z)
 
 print(f"GMM estimate: {gmm.coef_[0]:.3f}")
@@ -264,7 +259,7 @@ else:
     print("✗ J-test rejects - some instruments may be invalid")
 
 # Compare one-step vs two-step
-gmm_one = GMM(steps='one', inference='robust')
+gmm_one = GMM(steps="one", inference="robust")
 gmm_one.fit(Y, D, Z)
 print(f"One-step: {gmm_one.coef_[0]:.3f} (SE: {gmm_one.se_[0]:.3f})")
 print(f"Two-step: {gmm.coef_[0]:.3f} (SE: {gmm.se_[0]:.3f})")
@@ -328,7 +323,7 @@ If F > critical value, reject null of weak instruments.
 - **Robust to weak instruments** (unlike 2SLS CIs)
 - Typically wider than 2SLS CIs when instruments are weak
 - If AR CI excludes zero, evidence of causal effect even with weak instruments
-- **Current limitation**: Implemented for just-identified case (q=1, p=1)
+- Implemented for one endogenous variable (p=1) and any number of instruments
 
 ## API Reference
 
@@ -336,9 +331,9 @@ If F > critical value, reject null of weak instruments.
 
 ```python
 TwoStageLeastSquares(
-    inference='robust',  # 'standard', 'robust', or 'clustered'
-    cluster_var=None,    # Required if inference='clustered'
-    alpha=0.05           # Significance level for CIs
+    inference="robust",  # 'standard', 'robust', or 'clustered'
+    cluster_var=None,  # Required if inference='clustered'
+    alpha=0.05,  # Significance level for CIs
 )
 ```
 
@@ -388,7 +383,7 @@ classification, critical_value, interpretation = classify_instrument_strength(
     f_statistic,
     n_instruments=1,
     n_endogenous=1,
-    bias_threshold='10pct'  # '10pct', '15pct', or '20pct'
+    bias_threshold="10pct",  # '10pct', '15pct', or '20pct'
 )
 
 # Cragg-Donald statistic (multivariate weak IV test)
@@ -396,10 +391,8 @@ cd_stat = cragg_donald_statistic(Y, D, Z, X=None)
 
 # Anderson-Rubin test and CI
 ar_stat, p_value, (ci_lower, ci_upper) = anderson_rubin_test(
-    Y, D, Z, X=None,
-    alpha=0.05,
-    n_grid=100
-)
+    Y, D, Z, X=None, alpha=0.05
+)  # The interval is (-inf, inf) if the instruments are too weak to bound it
 
 # Comprehensive summary
 summary_df = weak_instrument_summary(
@@ -407,13 +400,13 @@ summary_df = weak_instrument_summary(
     n_instruments,
     n_endogenous,
     cragg_donald=None,  # Optional
-    ar_ci=None          # Optional
+    ar_ci=None,  # Optional
 )
 ```
 
 ## Known Limitations
 
-1. **Anderson-Rubin test**: Currently implemented for just-identified case (q=1, p=1). Over-identified case (q>1) requires additional normalization (future enhancement).
+1. **Anderson-Rubin interval**: `anderson_rubin_test` returns `(nan, nan)` if no value of the coefficient fits the data, which can happen with more than one instrument.
 
 2. **Multivariate endogenous variables**: Current implementation focuses on single endogenous variable (p=1). Extension to p>1 is straightforward but not yet implemented.
 
@@ -430,19 +423,10 @@ summary_df = weak_instrument_summary(
 - Anderson, T. W., & Rubin, H. (1949). Estimation of the parameters of a single equation in a complete system of stochastic equations. *Annals of Mathematical Statistics*, 20(1), 46-63.
 - Cragg, J. G., & Donald, S. G. (1993). Testing identifiability and specification in instrumental variable models. *Econometric Theory*, 9(2), 222-240.
 
-## Examples Directory
-
-See `examples/iv/` for complete worked examples:
-- `01_basic_iv.py`: Simple IV estimation
-- `02_weak_instruments.py`: Weak instrument diagnostics
-- `03_returns_to_schooling.py`: Classic Angrist-Krueger application
-- `04_three_stages.py`: Educational decomposition
-
 ## Getting Help
 
 - **Documentation**: See module docstrings for detailed API docs
 - **Issues**: Report bugs at [GitHub repository]
-- **Questions**: See FAQ in `docs/iv/FAQ.md`
 
 ## Version
 
@@ -453,6 +437,5 @@ See `examples/iv/` for complete worked examples:
 **Session 13** (0.3.0): GMM (one-step + two-step), Hansen J-test, 116 comprehensive tests
 
 Next planned features (Session 14):
-- AR test for over-identified case (q>1)
 - Multivariate IV (p>1)
 - Additional enhancements

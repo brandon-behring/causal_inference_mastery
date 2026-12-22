@@ -47,13 +47,13 @@ Anderson-Rubin test for weak IV robust inference.
 Tests H₀: β = β₀ by examining whether the reduced-form residuals have
 zero projection onto the instruments. The test statistic is:
 
-    AR(β₀) = (n-K-p) / K * (Y - β₀*D)'P_Z(Y - β₀*D) / [(Y - β₀*D)'M_Z(Y - β₀*D)]
+    AR(β₀) = (n-K-p-1) / K * (Y - β₀*D)'P_Z(Y - β₀*D) / [(Y - β₀*D)'M_Z(Y - β₀*D)]
 
-Under H₀, AR ~ F(K, n-K-p) regardless of instrument strength.
+Under H₀, AR ~ F(K, n-K-p-1) regardless of instrument strength.
 
 # Fields
 - `alpha`: Significance level for testing (default: 0.05)
-- `grid_size`: Number of points for confidence set grid search (default: 100)
+- `grid_size`: Number of grid points at which `ci_set` is evaluated (default: 100)
 
 # Advantages
 - Valid for any instrument strength (including very weak instruments)
@@ -70,7 +70,7 @@ Under H₀, AR ~ F(K, n-K-p) regardless of instrument strength.
 ```julia
 # Test specific null hypothesis
 estimator = AndersonRubin(alpha=0.05)
-result = solve(problem, estimator, β₀=2.0)
+result = solve(problem, estimator, 2.0)
 
 # Construct confidence set
 ci = ar_confidence_set(problem, estimator)
@@ -102,30 +102,25 @@ The test statistic conditions on a sufficient statistic for the nuisance paramet
 
 # Fields
 - `alpha`: Significance level for testing (default: 0.05)
-- `grid_size`: Number of points for confidence set grid search (default: 100)
+- `grid_size`: Number of grid points at which `ci_set` is evaluated (default: 100)
 
 # Advantages
 - Optimal power properties under weak instruments
 - More powerful than AR test in most settings
-- Exact finite-sample distribution (tables or simulation)
+- Conditional p-value by numerical integration
 
 # Disadvantages
 - More complex to compute than AR test
-- Critical values require numerical computation or tables
-- Implementation complexity
+- Confidence sets can be unbounded with very weak instruments
+- Its size is approximate in very small samples: at the 5% level it rejects a true hypothesis in
+  5 to 6% of samples with n ≥ 50 and up to 10 instruments, in 8% with n = 20 and 10 instruments
 
 # Usage
 
 ```julia
 estimator = ConditionalLR(alpha=0.05)
-result = solve(problem, estimator, β₀=2.0)
+result = solve(problem, estimator, 2.0)
 ```
-
-# Note
-This is a simplified implementation. Full implementation would require:
-- Critical value tables or simulation
-- Andrews-Moreira-Stock (2006) extensions
-- Conditional inference machinery
 """
 struct ConditionalLR <: AbstractIVEstimator
     alpha::Float64
@@ -165,33 +160,86 @@ function ar_test_statistic(
     X::Union{Matrix{T}, Nothing},
     β₀::T
 ) where {T<:Real}
-    n = length(y)
-    K = size(Z, 2)
-    p = isnothing(X) ? 0 : size(X, 2)
+    return float(T).(_ar_test(_structural_moments(y, d, Z, X), β₀))
+end
 
-    # Reduced-form residual: u = Y - β₀*D
-    u = y - β₀ * d
+# 0/0 counts as 0: rounding errors alone give no evidence against a hypothesis
+_ratio(a, b) = a <= 0 ? zero(a) : a / b
 
-    # Build full instrument matrix: [1 Z X]
-    Z_full = isnothing(X) ? hcat(ones(T, n), Z) : hcat(ones(T, n), Z, X)
+"""
+    _structural_moments(y, d, Z, X)
 
-    # Projection matrices
-    P_Z = Z_full * ((Z_full' * Z_full) \ Z_full')
-    M_Z = I - P_Z
+The second moments of `[U D]` that the Anderson-Rubin and CLR tests need, as a named tuple. The
+constant and the covariates are partialled out, `U = Y - center * D` is the OLS residual, and both
+columns have unit length. The moments therefore keep their digits in any unit, however small the
+noise in Y or in D:
 
-    # AR statistic: (n-K-p-1)/K * u'P_Z u / u'M_Z u
-    numerator = u' * P_Z * u
-    denominator = u' * M_Z * u
+- `explained = [U D]'P_Z[U D]`: the part that the instruments explain
+- `Ω = [U D]'M_Z[U D] / df`: the residual covariance
+- `center`, and `scale = |U| / |D|`, which is zero if Y is an exact linear function of D
+- `K` and `df`: number of instruments and residual degrees of freedom
+"""
+function _structural_moments(y, d, Z, X)
+    partial_out, instruments, df = _iv_projections(Z, X)
+    ỹ, d̃ = partial_out(y), partial_out(d)
+    norm(d̃) > _rounding_level(eltype(d)) * norm(d) || throw(
+        ArgumentError("The treatment does not vary once the covariates are partialled out"),
+    )
 
-    ar_stat = T((n - K - p - 1) / K) * (numerator / denominator)
+    center = dot(d̃, ỹ) / dot(d̃, d̃)
+    u = ỹ - center * d̃
+    exact = norm(u) <= length(u) * eps() * norm(ỹ)
+    UD = hcat(exact ? zero(u) : u / norm(u), d̃ / norm(d̃))
 
-    # P-value from F distribution (one-sided upper-tail test)
-    # AR test rejects H₀: β = β₀ for large values of AR statistic
-    df1 = K
-    df2 = n - K - p - 1
-    p_value = T(1 - cdf(FDist(df1, df2), ar_stat))
+    loadings = instruments' * UD
+    residuals = UD - instruments * loadings
+    return (
+        explained=loadings' * loadings,
+        Ω=residuals' * residuals / df,
+        center=center,
+        scale=exact ? 0.0 : norm(u) / norm(d̃),
+        K=size(Z, 2),
+        df=df,
+    )
+end
 
-    return ar_stat, p_value
+# Y - βD as a combination of [U D], up to a factor
+function _combination(m, β)
+    # The slope of an exact linear function is known up to rounding
+    m.scale == 0 && isapprox(β, m.center; rtol=1e-12) && return [1.0, 0.0]
+    return [m.scale, m.center - β]
+end
+
+"""
+    _ar_test(m, β) -> (F statistic, p-value)
+
+Anderson-Rubin test of H₀: β = `β`, with the moments `m` of `_structural_moments`.
+"""
+function _ar_test(m, β)
+    b = _combination(m, β)
+    ar_stat = _ratio(b' * m.explained * b / m.K, max(b' * m.Ω * b, 0))
+    return ar_stat, ccdf(FDist(m.K, m.df), ar_stat)
+end
+
+"""
+    _ar_bounds(m, alpha) -> (lower, upper)
+
+Bounds of the Anderson-Rubin confidence set. AR(β) ≤ F(1-alpha; K, df) is a quadratic inequality
+in β, so no grid is needed. The bounds are (-Inf, Inf) if the set is unbounded (every β, or every
+β outside an interval), and (NaN, NaN) if no β fits the instruments.
+"""
+function _ar_bounds(m, alpha)
+    # With β = center + scale * δ, AR(β) ≤ critical value is c_dd δ² - 2 c_ud δ + c_uu ≤ 0
+    c = m.explained / m.K - quantile(FDist(m.K, m.df), 1 - alpha) * m.Ω
+    c_uu, c_ud, c_dd = c[1, 1], c[1, 2], c[2, 2]
+    c_dd <= 0 && return (-Inf, Inf)
+
+    discriminant = c_ud^2 - c_uu * c_dd
+    discriminant < 0 && return (NaN, NaN)
+
+    half_width = sqrt(discriminant) / c_dd
+    middle = c_ud / c_dd
+    return (m.center + m.scale * (middle - half_width), m.center + m.scale * (middle + half_width))
 end
 
 """
@@ -202,15 +250,15 @@ Construct confidence set for β by inverting Anderson-Rubin test.
 # Arguments
 - `problem`: IVProblem specification
 - `estimator`: AndersonRubin estimator
-- `grid_min`: Minimum value for grid search (default: -10)
-- `grid_max`: Maximum value for grid search (default: 10)
+- `grid_min`, `grid_max`: Range of the grid for `ci_set` (default: -10, 10). The bounds do not
+  depend on it.
 
 # Returns
 Named tuple with:
-- `ci_set`: Vector of β values in confidence set
-- `ci_lower`: Lower bound (minimum of set)
-- `ci_upper`: Upper bound (maximum of set)
-- `is_bounded`: Whether confidence set is bounded
+- `ci_set`: Vector of the grid points in the confidence set
+- `ci_lower`, `ci_upper`: Exact bounds: (-Inf, Inf) if the set is unbounded, which also stands
+  for every β outside an interval, and (NaN, NaN) if it is empty
+- `is_bounded`: Whether both bounds are finite
 """
 function ar_confidence_set(
     problem::IVProblem{T,P},
@@ -223,30 +271,13 @@ function ar_confidence_set(
     Z = problem.instruments
     X = problem.covariates
 
-    # Grid search over β values
-    β_grid = range(grid_min, grid_max, length=estimator.grid_size)
-    in_set = falses(estimator.grid_size)
+    moments = _structural_moments(y, d, Z, X)
+    β_grid = range(T(grid_min), T(grid_max), length=estimator.grid_size)
+    ci_set = [β₀ for β₀ in β_grid if _ar_test(moments, β₀)[2] > estimator.alpha]
 
-    for (i, β₀) in enumerate(β_grid)
-        _, p_value = ar_test_statistic(y, d, Z, X, β₀)
-        in_set[i] = p_value > estimator.alpha
-    end
+    ci_lower, ci_upper = T.(_ar_bounds(moments, estimator.alpha))
 
-    # Extract confidence set
-    ci_set = β_grid[in_set]
-
-    if isempty(ci_set)
-        # Empty set (rare, indicates very weak instruments)
-        return (ci_set=T[], ci_lower=NaN, ci_upper=NaN, is_bounded=false)
-    end
-
-    ci_lower = minimum(ci_set)
-    ci_upper = maximum(ci_set)
-
-    # Check if bounded (should be continuous interval)
-    is_bounded = (ci_upper - ci_lower) < (grid_max - grid_min) * 0.9
-
-    return (ci_set=collect(ci_set), ci_lower=ci_lower, ci_upper=ci_upper, is_bounded=is_bounded)
+    return (ci_set=ci_set, ci_lower=ci_lower, ci_upper=ci_upper, is_bounded=isfinite(ci_lower))
 end
 
 """
@@ -255,14 +286,14 @@ end
 Perform Anderson-Rubin test for H₀: β = β₀.
 
 Returns IVSolution with:
-- `estimate`: Grid search point estimate (center of confidence set)
-- `se`: Half-width of confidence set (not a standard error)
+- `estimate`: Center of the confidence set, or the 2SLS estimate if the set is unbounded or empty
+- `se`: Half-width of the confidence set (not a standard error), or Inf
 - `ci_lower`, `ci_upper`: Confidence set bounds
 - `p_value`: P-value for testing H₀: β = β₀
 
 # Note
 Anderson-Rubin is a testing procedure, not a point estimator. The "estimate"
-returned is the midpoint of the confidence set for convenience.
+returned is the midpoint of a bounded confidence set for convenience.
 """
 function solve(
     problem::IVProblem{T,P},
@@ -273,7 +304,7 @@ function solve(
     d = problem.treatment
     Z = problem.instruments
     X = problem.covariates
-    alpha = problem.parameters.alpha
+    alpha = estimator.alpha
 
     n = length(y)
     K = size(Z, 2)
@@ -289,7 +320,7 @@ function solve(
     # Construct Confidence Set
     # ========================================================================
 
-    # Estimate TSLS first to get reasonable grid range
+    # The grid only serves ci_set; the bounds are exact
     tsls_sol = solve(problem, TSLS())
     grid_min = tsls_sol.estimate - 5 * tsls_sol.se
     grid_max = tsls_sol.estimate + 5 * tsls_sol.se
@@ -297,10 +328,10 @@ function solve(
     cs = ar_confidence_set(problem, estimator; grid_min=grid_min, grid_max=grid_max)
 
     # Point estimate: midpoint of confidence set
-    β_hat = isnan(cs.ci_lower) ? tsls_sol.estimate : (cs.ci_lower + cs.ci_upper) / 2
+    β_hat = cs.is_bounded ? (cs.ci_lower + cs.ci_upper) / 2 : tsls_sol.estimate
 
     # "SE": half-width of confidence set (not a true standard error)
-    se_ar = isnan(cs.ci_lower) ? Inf : (cs.ci_upper - cs.ci_lower) / 2
+    se_ar = cs.is_bounded ? (cs.ci_upper - cs.ci_lower) / 2 : T(Inf)
 
     # ========================================================================
     # Weak IV Diagnostics
@@ -330,7 +361,7 @@ function solve(
     # Return Solution
     # ========================================================================
 
-    return IVSolution(
+    return IVSolution{T}(
         β_hat,
         se_ar,
         cs.ci_lower,
@@ -343,7 +374,7 @@ function solve(
         nothing,  # No overidentification test for AR
         is_weak,
         "Anderson-Rubin",
-        alpha,
+        T(alpha),
         diagnostics,
     )
 end
@@ -382,87 +413,79 @@ function clr_test_statistic(
     X::Union{Matrix{T}, Nothing},
     β₀::T
 ) where {T<:Real}
-    n = length(y)
-    K = size(Z, 2)
-    p = isnothing(X) ? 0 : size(X, 2)
-    df = n - K - p - 1
+    return map(float(T), _clr_test(_structural_moments(y, d, Z, X), β₀))
+end
 
-    # Stack Y and D: Yadj_Dadj = [Y - X*γ_Y, D - X*γ_D]
-    # For simplicity, we partiall out X from both Y and D, then from Z
-    if isnothing(X)
-        Y_adj = y
-        D_adj = d
-        Z_adj = Z
+"""
+    _clr_test(m, β) -> (lr_stat, qS, qT, p_value)
+
+CLR test of H₀: β = `β`, with the moments `m` of `_structural_moments`.
+"""
+_clr_test(m, β) = _clr_statistic(m, _combination(m, β))
+
+# The same for a combination b of [U D]; [0, 1] stands for β = ±∞
+function _clr_statistic(m, b)
+    # v is the combination whose residuals are uncorrelated with those of b
+    Ωb = m.Ω * b
+    v = [-Ωb[2], Ωb[1]]
+    var_b = max(b' * Ωb, 0)
+    var_v = max(m.Ω[1, 1] * m.Ω[2, 2] - m.Ω[1, 2]^2, 0) * var_b
+
+    # QS: reduced form of b. QT: that of v, the strength of the first stage. The cross term QTS
+    # enters as QTS² * var_v
+    qS = _ratio(b' * m.explained * b, var_b)
+    explained_v = v' * m.explained * v
+    qT = _ratio(explained_v, var_v)
+    cross = _ratio((b' * m.explained * v)^2, var_b)
+
+    # Moreira (2003): LR = (QS - QT + √((QS + QT)² - 4*(QS*QT - QTS²))) / 2, where the root is
+    # √((QS - QT)² + 4*QTS²). If QT is the larger one, the difference is avoided: with a nearly
+    # perfect first stage it would have no digits left.
+    lr_stat = if qT > qS
+        gap = explained_v - var_v * qS
+        2 * cross / (gap + sqrt(gap^2 + 4 * var_v * cross))
     else
-        # Partial out X
-        X_full = hcat(ones(T, n), X)
-        M_X = I - X_full * ((X_full' * X_full) \ X_full')
-        Y_adj = M_X * y
-        D_adj = M_X * d
-        Z_adj = M_X * Z
+        (qS - qT + hypot(qS - qT, 2 * sqrt(_ratio(cross, var_v)))) / 2
     end
 
-    # QR decomposition of Z_adj for numerical stability
-    Q, R = qr(Z_adj)
-    PZ = Matrix(Q) * Matrix(Q)'  # Projection onto Z
+    return (lr_stat=lr_stat, qS=qS, qT=qT, p_value=cond_pvalue(lr_stat, qT, m.K, m.df))
+end
 
-    # Stack adjusted outcomes: columns are [Y_adj, D_adj]
-    YD = hcat(Y_adj, D_adj)
+"""
+    _clr_bounds(m, alpha) -> (lower, upper)
 
-    # Project onto Z
-    PZ_YD = PZ * YD  # n × 2 matrix
+Bounds of the CLR confidence set, found by bisection. The set contains the LIML estimate, where
+the LR statistic is zero. It is an interval, every β, or every β outside an interval (Mikusheva,
+2010, Journal of Econometrics 157, 236-247); in the last two cases the bounds are (-Inf, Inf).
+"""
+function _clr_bounds(m, alpha)
+    accepted(b) = _clr_statistic(m, b).p_value > alpha
+    accepted([0.0, 1.0]) && return (-Inf, Inf)
+    m.scale == 0 && return (m.center, m.center)
 
-    # Residual covariance estimate
-    M_Z = I - PZ
-    residuals = M_Z * YD
-    sigma_hat = (residuals' * residuals) / df  # 2 × 2 covariance
+    # β = center + scale * δ. LIML minimizes b'(explained)b / b'Ωb over b = [1, -δ]. As the moments
+    # of [U D] add up to the identity, it is the eigenvector of the smallest eigenvalue.
+    b = eigen(Symmetric(m.explained)).vectors[:, 1]
+    liml = -b[2] / b[1]
 
-    # Check for degenerate cases
-    det_sigma = sigma_hat[1,1] * sigma_hat[2,2] - sigma_hat[1,2]^2
-    if det_sigma < 1e-10
-        # Degenerate case - fall back to AR
-        ar_stat, ar_pval = ar_test_statistic(y, d, Z, X, β₀)
-        return (lr_stat=ar_stat, qS=ar_stat, qT=T(0), p_value=ar_pval)
+    # First step: about one standard error of the estimate
+    first_step = sqrt(m.Ω[1, 1] / max(m.explained[2, 2], m.Ω[2, 2]))
+
+    function edge(direction)
+        inside, step = liml, direction * first_step
+        while accepted([1, -(inside + step)])
+            inside += step
+            step *= 2
+        end
+        outside = inside + step
+        for _ in 1:60
+            middle = (inside + outside) / 2
+            accepted([1, -middle]) ? (inside = middle) : (outside = middle)
+        end
+        return m.center + m.scale * inside
     end
 
-    sigma_hat_inv = inv(sigma_hat)
-
-    # Define a0 and b0 vectors for null hypothesis β = β₀
-    # b0 = [1, -β₀] gives Y - β₀*D
-    # a0 = [β₀, 1] gives β₀*Y + D (orthogonal direction)
-    b0 = T[1, -β₀]
-    a0 = T[β₀, 1]
-
-    # Denominators
-    denom_S = b0' * sigma_hat * b0
-    denom_T = a0' * sigma_hat_inv * a0
-
-    # QS statistic: related to reduced-form in null direction
-    qS_vec = PZ_YD * b0  # n-vector
-    qS = (qS_vec' * qS_vec) / denom_S
-
-    # QT statistic: related to first-stage strength
-    qT_vec = PZ_YD * (sigma_hat_inv * a0)  # n-vector
-    qT = (qT_vec' * qT_vec) / denom_T
-
-    # Cross term QTS
-    qTS = (qS_vec' * qT_vec) / sqrt(denom_S * denom_T)
-
-    # LR statistic: Moreira (2003) formula
-    # LR = 0.5 * (QS - QT + sqrt((QS + QT)² - 4*(QS*QT - QTS²)))
-    discriminant = (qS + qT)^2 - 4 * (qS * qT - qTS^2)
-
-    if discriminant < 0
-        # Numerical issue - should not happen with valid data
-        discriminant = T(0)
-    end
-
-    lr_stat = T(0.5) * (qS - qT + sqrt(discriminant))
-
-    # Compute conditional p-value
-    p_value = cond_pvalue(lr_stat, qT, K, df)
-
-    return (lr_stat=lr_stat, qS=qS, qT=qT, p_value=p_value)
+    return (edge(-1), edge(1))
 end
 
 
@@ -474,11 +497,15 @@ Construct confidence set for β by inverting CLR test.
 # Arguments
 - `problem`: IVProblem specification
 - `estimator`: ConditionalLR estimator
-- `grid_min`: Minimum value for grid search (default: -10)
-- `grid_max`: Maximum value for grid search (default: 10)
+- `grid_min`, `grid_max`: Range of the grid for `ci_set` (default: -10, 10). The bounds do not
+  depend on it.
 
 # Returns
-Named tuple with confidence interval bounds and diagnostic information.
+Named tuple with:
+- `ci_set`: Vector of the grid points in the confidence set
+- `ci_lower`, `ci_upper`: Bounds: (-Inf, Inf) if the set is unbounded, which also stands for
+  every β outside an interval
+- `is_bounded`: Whether both bounds are finite
 """
 function clr_confidence_set(
     problem::IVProblem{T,P},
@@ -491,29 +518,13 @@ function clr_confidence_set(
     Z = problem.instruments
     X = problem.covariates
 
-    # Grid search over β values
-    β_grid = range(grid_min, grid_max, length=estimator.grid_size)
-    in_set = falses(estimator.grid_size)
+    moments = _structural_moments(y, d, Z, X)
+    β_grid = range(T(grid_min), T(grid_max), length=estimator.grid_size)
+    ci_set = [β₀ for β₀ in β_grid if _clr_test(moments, β₀).p_value > estimator.alpha]
 
-    for (i, β₀) in enumerate(β_grid)
-        result = clr_test_statistic(y, d, Z, X, T(β₀))
-        in_set[i] = result.p_value > estimator.alpha
-    end
+    ci_lower, ci_upper = T.(_clr_bounds(moments, estimator.alpha))
 
-    # Extract confidence set
-    ci_set = β_grid[in_set]
-
-    if isempty(ci_set)
-        return (ci_set=T[], ci_lower=NaN, ci_upper=NaN, is_bounded=false)
-    end
-
-    ci_lower = minimum(ci_set)
-    ci_upper = maximum(ci_set)
-
-    # Check if bounded (endpoints not in set)
-    is_bounded = !in_set[1] && !in_set[end]
-
-    return (ci_set=collect(ci_set), ci_lower=ci_lower, ci_upper=ci_upper, is_bounded=is_bounded)
+    return (ci_set=ci_set, ci_lower=ci_lower, ci_upper=ci_upper, is_bounded=isfinite(ci_lower))
 end
 
 
@@ -532,9 +543,9 @@ Andrews, Moreira, Stock (2006).
 
 # Returns
 IVSolution with CLR test results including:
-- Point estimate (midpoint of CI)
-- Standard error (from CI width)
-- Confidence interval from test inversion
+- Point estimate: midpoint of the interval, or the 2SLS estimate if the interval is unbounded
+- Standard error: from the width of the interval, or NaN if it is unbounded
+- Confidence interval from test inversion: (-Inf, Inf) if the set is unbounded
 - P-value for H₀: β = β₀
 
 # Theory
@@ -561,116 +572,57 @@ function solve(
     p = isnothing(X) ? 0 : size(X, 2)
 
     # Compute CLR test statistic for the null
-    clr_result = clr_test_statistic(y, d, Z, X, T(β₀))
+    moments = _structural_moments(y, d, Z, X)
+    clr_result = map(T, _clr_test(moments, β₀))
 
-    # Compute confidence set by test inversion
-    # Adaptive grid based on 2SLS estimate
-    tsls_est = (Z' * d) \ (Z' * y)  # Simple 2SLS for centering
-    tsls_point = isnothing(X) ? tsls_est[1] : tsls_est[1]
+    # Confidence set by test inversion
+    ci_lower, ci_upper = T.(_clr_bounds(moments, alpha))
+    is_bounded = isfinite(ci_lower)
 
-    # Set grid around 2SLS estimate
-    grid_width = T(20)  # Wide grid for weak IV
-    grid_min = tsls_point - grid_width
-    grid_max = tsls_point + grid_width
-
-    ci_result = clr_confidence_set(problem, estimator, grid_min=grid_min, grid_max=grid_max)
-
-    # Point estimate: midpoint of CI (or 2SLS if unbounded)
-    if ci_result.is_bounded && !isnan(ci_result.ci_lower)
-        estimate = (ci_result.ci_lower + ci_result.ci_upper) / 2
-        se = (ci_result.ci_upper - ci_result.ci_lower) / (2 * quantile(Normal(), 1 - alpha/2))
+    # Point estimate: midpoint of the interval, or 2SLS if it is unbounded
+    if is_bounded
+        estimate = (ci_lower + ci_upper) / 2
+        se = T((ci_upper - ci_lower) / (2 * quantile(Normal(), 1 - alpha/2)))
     else
-        estimate = tsls_point
-        se = T(NaN)  # Unbounded CI
+        estimate = solve(problem, TSLS()).estimate
+        se = T(NaN)
     end
 
     # First-stage F-statistic for diagnostics
-    first_stage_fstat = _compute_first_stage_fstat(d, Z, X)
+    fstat, _ = first_stage_fstat(d, Z, X)
 
     # Weak instrument warning
-    weak_iv_warning = first_stage_fstat < 10
+    weak_iv_warning = fstat < 10
 
-    # Cragg-Donald statistic (simplified)
-    cragg_donald = first_stage_fstat
+    # With one endogenous variable, the Cragg-Donald statistic is the first-stage F
+    cragg_donald = fstat
 
     diagnostics = (
         clr_statistic=clr_result.lr_stat,
         qS=clr_result.qS,
         qT=clr_result.qT,
         ar_approximation=false,
-        first_stage_fstat=first_stage_fstat,
+        first_stage_fstat=fstat,
         cragg_donald=cragg_donald,
         n_instruments=K,
         n_covariates=p,
-        ci_is_bounded=ci_result.is_bounded,
+        ci_is_bounded=is_bounded,
     )
 
-    return IVSolution(
+    return IVSolution{T}(
         estimate,
         se,
-        ci_result.ci_lower,
-        ci_result.ci_upper,
-        clr_result.p_value,
+        ci_lower,
+        ci_upper,
+        T(clr_result.p_value),
         n,
         K,
         p,
-        first_stage_fstat,
-        NaN,  # overid_pvalue not applicable for CLR
+        fstat,
+        T(NaN),  # overid_pvalue not applicable for CLR
         weak_iv_warning,
         "CLR (Moreira 2003)",
-        alpha,
+        T(alpha),
         diagnostics,
     )
-end
-
-
-"""
-    _compute_first_stage_fstat(d, Z, X)
-
-Helper to compute first-stage F-statistic for diagnostics.
-"""
-function _compute_first_stage_fstat(
-    d::Vector{T},
-    Z::Matrix{T},
-    X::Union{Matrix{T}, Nothing}
-) where {T<:Real}
-    n = length(d)
-    K = size(Z, 2)
-    p = isnothing(X) ? 0 : size(X, 2)
-
-    # Regress D on Z (and X if present)
-    if isnothing(X)
-        Z_full = hcat(ones(T, n), Z)
-    else
-        Z_full = hcat(ones(T, n), Z, X)
-    end
-
-    # OLS: D ~ Z
-    coeffs = Z_full \ d
-    fitted = Z_full * coeffs
-    residuals = d - fitted
-
-    # SSR from instruments only
-    # Compare: model with Z vs model without Z
-    if isnothing(X)
-        Z_restricted = ones(T, n, 1)
-    else
-        Z_restricted = hcat(ones(T, n), X)
-    end
-
-    coeffs_r = Z_restricted \ d
-    fitted_r = Z_restricted * coeffs_r
-    ssr_restricted = sum((d - fitted_r).^2)
-    ssr_full = sum(residuals.^2)
-
-    # F-stat: ((SSR_r - SSR_f) / K) / (SSR_f / (n - K - p - 1))
-    df1 = K
-    df2 = n - K - p - 1
-
-    if df2 <= 0 || ssr_full < 1e-10
-        return T(NaN)
-    end
-
-    f_stat = ((ssr_restricted - ssr_full) / df1) / (ssr_full / df2)
-    return f_stat
 end

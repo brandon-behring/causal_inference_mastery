@@ -186,12 +186,8 @@ class TestTSLSParity:
 class TestLIMLParity:
     """Cross-validate Python LIML vs Julia LIML.
 
-    Note: LIML implementations may differ in:
-    - Eigenvalue computation methods
-    - K-class estimation details
-    - Robust variance formulas
-
-    Tests use relaxed tolerance (rtol=1e-2) as algorithms are not identical.
+    The estimates agree. The standard errors differ by the order of k - 1: Python uses the
+    covariance of 2SLS, Julia that of the k-class estimator. They are equal for k = 1.
     """
 
     def test_liml_just_identified(self):
@@ -210,12 +206,11 @@ class TestLIMLParity:
         # Julia LIML (no fuller parameter - test pure LIML)
         jl_result = julia_liml(Y, D, Z, robust=True, fuller=0.0)
 
-        # Relaxed tolerance: LIML implementations differ in eigenvalue computation
-        assert np.isclose(py_model.coef_[0], jl_result["estimate"], rtol=1e-2), (
+        assert np.isclose(py_model.coef_[0], jl_result["estimate"], rtol=1e-8), (
             f"LIML estimate differs: Python={py_model.coef_[0]:.6f}, Julia={jl_result['estimate']:.6f}"
         )
-        # SE differs significantly due to different variance formulas - check same order of magnitude
-        assert np.isclose(py_model.se_[0], jl_result["se"], rtol=1.0), (
+        # With one instrument, k = 1
+        assert np.isclose(py_model.se_[0], jl_result["se"], rtol=1e-8), (
             f"LIML SE differs significantly: Python={py_model.se_[0]:.6f}, Julia={jl_result['se']:.6f}"
         )
 
@@ -236,12 +231,10 @@ class TestLIMLParity:
 
         jl_result = julia_liml(Y, D, Z, robust=True, fuller=0.0)
 
-        # Relaxed tolerance: LIML implementations differ
-        assert np.isclose(py_model.coef_[0], jl_result["estimate"], rtol=1e-2), (
+        assert np.isclose(py_model.coef_[0], jl_result["estimate"], rtol=1e-8), (
             f"LIML estimate differs: Python={py_model.coef_[0]:.6f}, Julia={jl_result['estimate']:.6f}"
         )
-        # SE differs significantly due to different variance formulas - check same order of magnitude
-        assert np.isclose(py_model.se_[0], jl_result["se"], rtol=1.0), (
+        assert np.isclose(py_model.se_[0], jl_result["se"], rtol=0.02), (
             f"LIML SE differs significantly: Python={py_model.se_[0]:.6f}, Julia={jl_result['se']:.6f}"
         )
 
@@ -268,8 +261,7 @@ class TestLIMLParity:
         # Julia LIML with fuller=1.0
         jl_result = julia_liml(Y, D, Z, robust=True, fuller=1.0)
 
-        # Validate estimates match (relaxed tolerance due to implementation differences)
-        assert np.isclose(py_model.coef_[0], jl_result["estimate"], rtol=0.05), (
+        assert np.isclose(py_model.coef_[0], jl_result["estimate"], rtol=1e-8), (
             f"Fuller-1 estimate differs: Python={py_model.coef_[0]:.6f}, Julia={jl_result['estimate']:.6f}"
         )
 
@@ -302,8 +294,7 @@ class TestLIMLParity:
         # Julia LIML with fuller=4.0
         jl_result = julia_liml(Y, D, Z, robust=True, fuller=4.0)
 
-        # Validate estimates match (relaxed tolerance)
-        assert np.isclose(py_model.coef_[0], jl_result["estimate"], rtol=0.05), (
+        assert np.isclose(py_model.coef_[0], jl_result["estimate"], rtol=1e-8), (
             f"Fuller-4 estimate differs: Python={py_model.coef_[0]:.6f}, Julia={jl_result['estimate']:.6f}"
         )
 
@@ -348,13 +339,6 @@ class TestGMMParity:
     Note: Python GMM uses `steps='one'/'two'` while Julia uses `weighting=:identity/:optimal`.
     - Python steps='one' (identity weighting) ≈ Julia weighting=:identity ≈ 2SLS
     - Python steps='two' (optimal weighting) ≈ Julia weighting=:optimal
-
-    GMM implementations differ significantly in:
-    - Weighting matrix computation
-    - Robust variance formulas
-    - Overidentification test statistics
-
-    Tests use relaxed tolerances to validate algorithms are in the same ballpark.
     """
 
     def test_gmm_one_step_identity(self):
@@ -377,9 +361,8 @@ class TestGMMParity:
         assert np.isclose(py_model.coef_[0], jl_result["estimate"], rtol=1e-10), (
             f"GMM estimate mismatch: Python={py_model.coef_[0]:.6f}, Julia={jl_result['estimate']:.6f}"
         )
-        # SE may differ due to different variance formulas - use relaxed tolerance
-        assert np.isclose(py_model.se_[0], jl_result["se"], rtol=2.0), (
-            f"GMM SE differs (expected): Python={py_model.se_[0]:.6f}, Julia={jl_result['se']:.6f}"
+        assert np.isclose(py_model.se_[0], jl_result["se"], rtol=1e-8), (
+            f"GMM SE differs: Python={py_model.se_[0]:.6f}, Julia={jl_result['se']:.6f}"
         )
 
     def test_gmm_two_step_optimal(self):
@@ -401,11 +384,10 @@ class TestGMMParity:
         # Julia: weighting=:optimal
         jl_result = julia_gmm(Y, D, Z, weighting="optimal")
 
-        # Optimal GMM estimates may differ slightly due to weighting matrix computation
-        assert np.isclose(py_model.coef_[0], jl_result["estimate"], rtol=1e-3), (
+        assert np.isclose(py_model.coef_[0], jl_result["estimate"], rtol=1e-8), (
             f"GMM estimate differs: Python={py_model.coef_[0]:.6f}, Julia={jl_result['estimate']:.6f}"
         )
-        assert np.isclose(py_model.se_[0], jl_result["se"], rtol=0.5), (
+        assert np.isclose(py_model.se_[0], jl_result["se"], rtol=1e-8), (
             f"GMM SE differs: Python={py_model.se_[0]:.6f}, Julia={jl_result['se']:.6f}"
         )
 
@@ -433,8 +415,7 @@ class TestGMMParity:
             # Both should fail to reject (p > 0.05 for valid instruments)
             assert py_model.j_pvalue_ > 0.05, "Python J-test should not reject"
             assert jl_result["overid_pvalue"] > 0.05, "Julia J-test should not reject"
-            # Values should be in similar range (relaxed tolerance)
-            assert np.isclose(py_model.j_pvalue_, jl_result["overid_pvalue"], rtol=0.1), (
+            assert np.isclose(py_model.j_pvalue_, jl_result["overid_pvalue"], rtol=1e-8), (
                 f"J-test p-value differs: Python={py_model.j_pvalue_:.4f}, Julia={jl_result['overid_pvalue']:.4f}"
             )
 
