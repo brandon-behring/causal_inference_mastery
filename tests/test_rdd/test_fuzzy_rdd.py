@@ -514,3 +514,31 @@ class TestKernelWeighting:
         assert w_epan[3] == 0.75, "Epanechnikov weight at cutoff"
         assert w_epan[1] == 0.0, "Epanechnikov weight at boundary"
         assert w_epan[2] > w_epan[1], "Epanechnikov decreases toward boundary"
+
+
+class TestStandardErrorAgainstLinearmodels:
+    """The standard error equals that of linearmodels' kernel-weighted 2SLS."""
+
+    @pytest.mark.parametrize("kernel", ["triangular", "rectangular"])
+    def test_matches_linearmodels(self, kernel):
+        """Same estimate and same robust standard error, inside the same window."""
+        from linearmodels.iv import IV2SLS
+
+        rng = np.random.default_rng(3)
+        n, h = 1500, 1.2
+        X = rng.uniform(-3, 3, n)
+        D = (rng.random(n) < 0.25 + 0.5 * (X >= 0)).astype(float)
+        Y = 1 + 0.5 * X + 2.0 * D + rng.normal(size=n)
+
+        ours = FuzzyRDD(cutoff=0.0, bandwidth=h, kernel=kernel).fit(Y, X, D)
+
+        weights = np.maximum(0, 1 - np.abs(X) / h) if kernel == "triangular" else np.abs(X) <= h
+        inside = weights > 0
+        y, x, d, w = Y[inside], X[inside], D[inside], weights[inside].astype(float)
+        exog = np.column_stack([np.ones(len(y)), x * (x < 0), x * (x >= 0)])
+        theirs = IV2SLS(y, exog, d, (x >= 0).astype(float), weights=w).fit(
+            cov_type="robust", debiased=False
+        )
+
+        assert np.isclose(ours.coef_, theirs.params["endog"], rtol=1e-8)
+        assert np.isclose(ours.se_, theirs.std_errors["endog"], rtol=1e-8)

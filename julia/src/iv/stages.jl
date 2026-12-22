@@ -208,8 +208,8 @@ Specification for second-stage regression: Y = β₀ + β₁D̂ + β₂X + ε.
 # ⚠️ WARNING: EDUCATIONAL USE ONLY
 
 This problem type is primarily for educational purposes.
-Standard errors from second-stage OLS are **INCORRECT** (biased downward)
-because they treat D̂ as fixed rather than estimated.
+Standard errors from second-stage OLS are **INCORRECT** (too large or too small),
+because their residuals contain D̂ instead of the observed D.
 
 **For production use**: Call `solve(IVProblem(...), TSLS())` which computes
 correct standard errors automatically.
@@ -223,12 +223,9 @@ correct standard errors automatically.
 
 # Why SEs Are Wrong
 
-The second-stage regression treats D̂ = P_Z D as if it were observed data,
-but D̂ is estimated with uncertainty from the first stage. This causes:
-
-1. Variance underestimation (SEs too small)
-2. Invalid t-statistics and p-values
-3. CIs with incorrect coverage
+The second-stage residuals are Y - β̂₀ - β̂₁D̂ - β̂₂X = ε̂ + β̂₁(D - D̂), where ε̂ are the residuals
+of the structural equation. Their variance is not that of ε, so the standard errors, the
+t-statistics and the coverage of the confidence intervals are wrong.
 
 # Correct Formula
 
@@ -383,7 +380,7 @@ Results from second-stage regression Y ~ D̂ + X.
 
 # ⚠️ WARNING: se_naive IS INCORRECT
 
-The `se_naive` field contains standard errors that are **biased downward**.
+The `se_naive` field contains standard errors that are **too large or too small**.
 Do NOT use for hypothesis testing or confidence intervals.
 
 # Fields
@@ -397,11 +394,8 @@ Do NOT use for hypothesis testing or confidence intervals.
 
 # Why se_naive Is Wrong
 
-OLS standard errors assume regressors are fixed. But D̂ is estimated,
-so naive SEs understate uncertainty, leading to:
-- Over-rejection of null hypothesis
-- Confidence intervals that are too narrow
-- Invalid inference
+Their residuals contain D̂ instead of the observed D, so their variance is not that of the
+structural error (see `SecondStageProblem`).
 
 # Getting Correct SEs
 
@@ -648,8 +642,8 @@ Fit second-stage regression Y ~ D̂ + X via OLS.
 
 # ⚠️ WARNING: Returns INCORRECT Standard Errors
 
-This function computes naive OLS standard errors that treat D̂ as fixed.
-These SEs are **biased downward** and should NOT be used for inference.
+This function computes naive OLS standard errors, from residuals that contain D̂.
+These SEs are **wrong** and should NOT be used for inference.
 
 # Why This Exists
 
@@ -663,7 +657,7 @@ This function is provided for **educational purposes**:
 ```julia
 # WRONG: naive second-stage SEs
 second_sol = solve(SecondStageProblem(Y, D_hat, X, params), OLS())
-wrong_se = second_sol.se_naive  # TOO SMALL
+wrong_se = second_sol.se_naive  # TOO LARGE OR TOO SMALL
 
 # CORRECT: full 2SLS with proper variance
 iv_sol = solve(IVProblem(Y, D, Z, X, params), TSLS())
@@ -711,7 +705,7 @@ function solve(problem::SecondStageProblem{T}, ::OLS) where {T<:Real}
     fitted_values = DX * beta
     residuals = Y - fitted_values
 
-    # NAIVE standard errors (INCORRECT - treats D̂ as fixed)
+    # NAIVE standard errors (INCORRECT - the residuals contain D̂)
     sigma2 = sum(residuals .^ 2) / (n - k)
     vcov_naive = sigma2 * DX_DX_inv
     se_naive = sqrt.(diag(vcov_naive))

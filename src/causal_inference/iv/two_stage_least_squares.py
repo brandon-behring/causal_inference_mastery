@@ -34,7 +34,7 @@ import scipy.stats as stats
 import statsmodels.api as sm
 from numpy.linalg import LinAlgError
 
-from src.causal_inference.utils.validation import validate_iv_inputs
+from ..utils.validation import validate_iv_inputs
 from .vcov import (
     compute_standard_vcov,
     compute_robust_vcov,
@@ -114,13 +114,14 @@ class TwoStageLeastSquares:
 
     Notes
     -----
-    **CRITICAL**: This implementation uses correct 2SLS standard errors, not naive OLS SEs.
+    **CRITICAL**: The standard errors use the residuals of the structural equation.
 
-    Correct formula: Var(β̂) = σ² (D'P_Z D)⁻¹
-    where P_Z = Z(Z'Z)⁻¹Z' is the projection matrix onto Z.
+    Var(β̂) = σ² (D'P_Z D)⁻¹, where P_Z = Z(Z'Z)⁻¹Z' projects onto the instruments and
+    σ² is estimated from ê = Y - β̂₀ - Dβ̂₁ - Xβ̂₂, with the observed D.
 
-    Naive (WRONG) formula: Var(β̂) = σ² (D̂'D̂)⁻¹
-    This underestimates uncertainty because it ignores first-stage sampling variation.
+    The OLS output of the second stage uses the same matrix, because D̂'D̂ = D'P_Z D, but its
+    residuals contain D̂ instead of D: Y - β̂₀ - D̂β̂₁ - Xβ̂₂ = ê + (D - D̂)β̂₁. Its standard errors
+    are therefore wrong, and they can be too large or too small.
     """
 
     def __init__(
@@ -164,7 +165,7 @@ class TwoStageLeastSquares:
         # Private attributes for diagnostics
         self._first_stage_coef = None
         self._first_stage_se = None
-        self._second_stage_residuals = None
+        self._structural_residuals = None
         self._residual_variance = None
 
     def fit(
@@ -204,7 +205,7 @@ class TwoStageLeastSquares:
         Implementation uses two-stage procedure:
         1. First stage: Regress D on Z and X, obtain predicted D̂
         2. Second stage: Regress Y on D̂ and X
-        3. Correct standard errors using proper 2SLS formula (not naive OLS)
+        3. Compute standard errors from the structural residuals, with D instead of D̂
 
         The estimator is consistent if:
         - Relevance: E[Z'ν] ≠ 0 (instruments predict endogenous variable)
@@ -253,11 +254,13 @@ class TwoStageLeastSquares:
         Z = np.asarray(Z)
         X = np.asarray(X) if X is not None else None
 
-        # Ensure D and Z are 2D (before validation)
+        # Ensure D, Z and X are 2D (before validation)
         if D.ndim == 1:
             D = D.reshape(-1, 1)
         if Z.ndim == 1:
             Z = Z.reshape(-1, 1)
+        if X is not None and X.ndim == 1:
+            X = X.reshape(-1, 1)
 
         # Comprehensive IV validation (using shared utilities)
         validate_iv_inputs(Y, D, Z, X)
@@ -365,9 +368,12 @@ class TwoStageLeastSquares:
         # We want: [D1, D2, ..., Dp, X1, X2, ..., Xk] (excluding constant)
         self.coef_ = result.params[1:]  # Skip constant
 
-        # Store residuals for SE calculation
-        self._second_stage_residuals = result.resid
-        self._residual_variance = np.sum(result.resid**2) / result.df_resid
+        # Residuals for the standard errors: the structural equation, with the observed D.
+        # result.resid uses D_hat and would add (D - D_hat) @ beta to the error.
+        D_X = np.column_stack([D, X]) if X is not None else D
+        D_X = sm.add_constant(D_X, has_constant="add")
+        self._structural_residuals = Y - D_X @ result.params
+        self._residual_variance = np.sum(self._structural_residuals**2) / result.df_resid
 
         return result
 
@@ -380,12 +386,10 @@ class TwoStageLeastSquares:
         second_stage_results: Any,
     ) -> None:
         """
-        Compute correct 2SLS standard errors (not naive OLS).
+        Compute the 2SLS standard errors from the structural residuals.
 
-        Correct formula: Var(β̂) = σ² (X'P_Z X)⁻¹
-        where P_Z = Z(Z'Z)⁻¹Z' is the projection matrix onto Z.
-
-        Naive (WRONG) formula: Var(β̂) = σ² (D̂'D̂)⁻¹
+        Var(β̂) = σ² (X'P_Z X)⁻¹, where P_Z = Z(Z'Z)⁻¹Z' is the projection matrix onto Z
+        and σ² comes from Y - Xβ̂ with the observed D (see _second_stage).
         """
         n = len(Y)
 
@@ -434,7 +438,7 @@ class TwoStageLeastSquares:
         # Residual variance: σ² = e'e / (n - k)
         k = DX.shape[1]  # Number of parameters (including constant)
         sigma2 = self._residual_variance
-        residuals = self._second_stage_residuals
+        residuals = self._structural_residuals
 
         # Compute variance-covariance matrix using selected method
         if self.inference == "standard":

@@ -562,4 +562,36 @@ end
 
     end  # Return Codes
 
+
+    # =========================================================================
+    # Reference Values
+    # =========================================================================
+
+    # linearmodels 7.1 (Python): IV2SLS(..., weights=kernel weights).fit(cov_type="robust",
+    # debiased=False) on the same deterministic data, inside the same window
+    @testset "Weighted 2SLS against linearmodels" begin
+        i = 1.0:500.0
+        x = 6 .* mod.(0.6180339887 .* i, 1) .- 3
+        d = Float64.(mod.(0.4142135624 .* i, 1) .< 0.2 .+ 0.6 .* (x .>= 0))
+        y = 1 .+ 0.5 .* x .+ 2 .* d .+ cos.(1.9 .* i .+ 0.5) .* (1 .+ 0.3 .* x)
+        h = 1.5
+        window = abs.(x) .< h
+
+        for (kernel, estimate, se) in (
+            (TriangularKernel(), 2.015669595574316, 0.29563452439405336),
+            (UniformKernel(), 1.9714133111058771, 0.2723704100265501),
+        )
+            ours = CausalEstimators._weighted_2sls(
+                y[window],
+                d[window],
+                Float64.(x[window] .>= 0),
+                CausalEstimators._build_local_linear_controls(x[window], 0.0),
+                [CausalEstimators.kernel_function(kernel, xi / h) for xi in x[window]],
+                0.05,
+            )
+            @test ours[1] ≈ estimate rtol = 1e-8
+            @test ours[2] ≈ se rtol = 1e-8
+        end
+    end
+
 end  # Fuzzy RDD Tests

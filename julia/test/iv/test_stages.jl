@@ -367,8 +367,8 @@ using Random
         # Point estimates should match
         @test abs(ss_sol.coef[1] - iv_sol.estimate) < 0.01
 
-        # Naive SEs should be SMALLER (incorrectly so)
-        # This demonstrates why naive SEs are problematic
-        @test ss_sol.se_naive[1] < iv_sol.se
+        # The naive residuals contain 2(d - d̂) in addition to the error. Here that raises their
+        # variance from 1 to 1 + 4 * 0.25 = 2, so the naive SE is √2 times too large.
+        @test ss_sol.se_naive[1] / iv_sol.se ≈ sqrt(2) rtol = 0.1
     end
 end

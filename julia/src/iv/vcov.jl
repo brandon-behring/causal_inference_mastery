@@ -96,7 +96,7 @@ in finite samples (use HC1, HC2, or HC3 for finite-sample corrections).
 - `XPX_inv::AbstractMatrix`: Inverse of (X'P_Z X) matrix
 - `DX::AbstractMatrix`: Design matrix [D, X, constant] of shape (n, k)
 - `P_Z::AbstractMatrix`: Projection matrix onto instruments of shape (n, n)
-- `residuals::AbstractVector`: Second-stage residuals e = Y - X'β̂ of shape (n,)
+- `residuals::AbstractVector`: Structural residuals e = Y - Xβ̂ of shape (n,), with the observed D in X
 
 # Returns
 
@@ -129,8 +129,9 @@ function compute_robust_vcov(
     # Meat: X'P_Z Ω P_Z X
     meat = DX' * P_Z * Omega * P_Z * DX
 
-    # Sandwich: bread × meat × bread
-    return XPX_inv * meat * XPX_inv
+    # Sandwich: bread × meat × bread, symmetric up to rounding
+    V = XPX_inv * meat * XPX_inv
+    return (V + V') / 2
 end
 
 
@@ -153,7 +154,7 @@ independence across clusters.
 - `XPX_inv::AbstractMatrix`: Inverse of (X'P_Z X) matrix
 - `DX::AbstractMatrix`: Design matrix [D, X, constant] of shape (n, k)
 - `P_Z::AbstractMatrix`: Projection matrix onto instruments of shape (n, n)
-- `residuals::AbstractVector`: Second-stage residuals of shape (n,)
+- `residuals::AbstractVector`: Structural residuals of shape (n,), with the observed D
 - `clusters::AbstractVector`: Cluster identifiers (e.g., school IDs, firm IDs)
 - `n::Int`: Number of observations
 
@@ -226,7 +227,9 @@ function compute_clustered_vcov(
     # Apply finite-sample correction
     correction = (G / (G - 1)) * ((n - 1) / (n - k))
 
-    return correction * XPX_inv * meat * XPX_inv
+    # Symmetric up to rounding
+    V = correction * XPX_inv * meat * XPX_inv
+    return (V + V') / 2
 end
 
 
@@ -240,7 +243,7 @@ Unified interface for computing variance-covariance matrices.
 - `XPX_inv::AbstractMatrix`: Inverse of (X'P_Z X) matrix
 - `DX::AbstractMatrix`: Design matrix of shape (n, k)
 - `P_Z::AbstractMatrix`: Projection matrix onto instruments
-- `residuals::AbstractVector`: Second-stage residuals
+- `residuals::AbstractVector`: Structural residuals, with the observed D
 
 # Keyword Arguments
 

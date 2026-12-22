@@ -19,6 +19,84 @@ using Statistics
 using Distributions
 
 """
+    _rounding_level(T)
+
+The share of its length below which a column of numbers of type `T` counts as zero. The rounding
+errors of a column are proportional to its length, whatever the number of rows. What they leave of
+a column that is zero in exact arithmetic is less than 10 `eps`, so 100 `eps` is a safe limit.
+"""
+_rounding_level(T) = 100 * eps(float(T))
+
+"""
+    _pivoted_qr(A, reference, level) -> (Q, R, columns)
+
+QR factorization of the columns of `A` that are not redundant: `A[:, columns] ≈ Q * R`, and `Q`
+is an orthonormal basis for all columns of `A`.
+
+`A` is `reference` with other columns partialled out. A column is redundant if less than the share
+`level` of its length in `reference` is left once the columns kept before it are partialled out.
+"""
+function _pivoted_qr(A, reference, level)
+    lengths = [iszero(column) ? 1.0 : norm(column) for column in eachcol(reference)]
+    Q, R, columns = qr(A ./ lengths', ColumnNorm())
+    kept = 1:count(>(level), abs.(diag(R)))
+    columns = columns[kept]
+    return Matrix(Q)[:, kept], R[kept, kept] .* lengths[columns]', columns
+end
+
+"""
+    _iv_projections(Z, X) -> (partial_out, instruments, df, covariates)
+
+The projections behind every IV estimator and test:
+- `partial_out(A)` returns the residuals of the columns of `A` after a regression on a constant and
+  the covariates `X` (or `nothing`)
+- `instruments` is an orthonormal basis of `partial_out(Z)`
+- `df = n - K - rank(X) - 1`
+- `covariates` is an orthonormal basis of the centered covariates, with `rank(X)` columns
+
+Throws an `ArgumentError` if there are too few observations, or if the instruments are collinear,
+with each other or with the covariates.
+"""
+function _iv_projections(Z, X)
+    n, K = size(Z)
+    level = _rounding_level(eltype(Z))
+    center(A) = A .- mean(A, dims=1)
+    Z = Matrix{Float64}(Z)
+    X = isnothing(X) ? zeros(n, 0) : Matrix{Float64}(X)
+
+    covariates, _ = _pivoted_qr(center(X), X, level)
+    function partial_out(A)
+        centered = center(Float64.(A))
+        return centered - covariates * (covariates' * centered)
+    end
+
+    df = n - K - size(covariates, 2) - 1
+    df > 0 || throw(
+        ArgumentError(
+            "Insufficient degrees of freedom: $n observations are too few for $K instruments " *
+            "and $(size(X, 2)) covariates",
+        ),
+    )
+    instruments, _ = _pivoted_qr(partial_out(Z), Z, level)
+    size(instruments, 2) == K || throw(
+        ArgumentError("The instruments are collinear, with each other or with the covariates"),
+    )
+    return partial_out, instruments, df, covariates
+end
+
+"""
+    _sargan_pvalue(u, instruments)
+
+P-value of the Sargan test: n R² of the regression of `u` on the constant, the instruments and the
+covariates, against χ²(K - 1). `u` are the residuals of the structural equation, with the constant
+and the covariates partialled out, and `instruments` is the basis of `_iv_projections`.
+"""
+function _sargan_pvalue(u, instruments)
+    R_sq = sum(abs2, instruments' * u) / sum(abs2, u)
+    return ccdf(Chisq(size(instruments, 2) - 1), length(u) * R_sq)
+end
+
+"""
     first_stage_fstat(treatment, instruments, covariates=nothing)
 
 Compute first-stage F-statistic for instrument strength.
@@ -29,8 +107,8 @@ Compute first-stage F-statistic for instrument strength.
 - `covariates::Union{Matrix{T}, Nothing}`: Exogenous covariates X (n×p) or nothing
 
 # Returns
-- `fstat::T`: First-stage F-statistic
-- `p_value::T`: P-value for H₀: instruments have no explanatory power
+- `fstat`: First-stage F-statistic
+- `p_value`: P-value for H₀: instruments have no explanatory power
 
 # Method
 
@@ -45,6 +123,7 @@ F = (R² / K) / ((1 - R²) / (n - K - p - 1))
 ```
 
 where:
+- R² = partial R² of the instruments, given the constant and the covariates
 - K = number of instruments
 - p = number of exogenous covariates (0 if none)
 - n = sample size
@@ -82,56 +161,19 @@ function first_stage_fstat(
     instruments::Matrix{T},
     covariates::Union{Matrix{T},Nothing} = nothing,
 ) where {T<:Real}
-    n = length(treatment)
     K = size(instruments, 2)
-    p = isnothing(covariates) ? 0 : size(covariates, 2)
+    partial_out, Q, df = _iv_projections(instruments, covariates)
 
-    # Build regressor matrix: [Z X] or just Z
-    if isnothing(covariates)
-        X_fs = instruments
-    else
-        X_fs = hcat(instruments, covariates)
-    end
+    d = partial_out(treatment)
+    norm(d) > _rounding_level(T) * norm(treatment) || throw(
+        ArgumentError("The treatment does not vary once the covariates are partialled out"),
+    )
 
-    # Add intercept
-    X_fs = hcat(ones(T, n), X_fs)
+    # F compares D ~ 1 + X with D ~ 1 + X + Z
+    fitted = Q * (Q' * d)
+    fstat = (sum(abs2, fitted) / K) / (sum(abs2, d - fitted) / df)
 
-    # First-stage regression: D ~ 1 + Z + X
-    # Coefficients: β = (X'X)^(-1) X'D
-    β = (X_fs' * X_fs) \ (X_fs' * treatment)
-
-    # Fitted values and residuals
-    D_fitted = X_fs * β
-    residuals = treatment - D_fitted
-
-    # R-squared
-    TSS = sum((treatment .- mean(treatment)) .^ 2)
-    RSS = sum(residuals .^ 2)
-    R_squared = 1 - RSS / TSS
-
-    # Degrees of freedom
-    # Total regressors: 1 (intercept) + K (instruments) + p (covariates)
-    df_model = K  # Only count instruments (testing π = 0, not intercept/covariates)
-    df_resid = n - (1 + K + p)
-
-    # F-statistic for instruments only
-    # F = (R² / K) / ((1 - R²) / df_resid)
-    if df_resid <= 0
-        throw(
-            ArgumentError(
-                "Insufficient degrees of freedom for first-stage F-test\n" *
-                "n=$n, K=$K, p=$p → df_resid=$df_resid ≤ 0\n" *
-                "Need n > K + p + 1",
-            ),
-        )
-    end
-
-    fstat = (R_squared / df_model) / ((1 - R_squared) / df_resid)
-
-    # P-value from F-distribution
-    p_value = 1 - cdf(FDist(df_model, df_resid), fstat)
-
-    return fstat, p_value
+    return float(T)(fstat), float(T)(ccdf(FDist(K, df), fstat))
 end
 
 
@@ -146,7 +188,7 @@ Compute Cragg-Donald minimum eigenvalue statistic for weak IV test.
 - `covariates::Union{Matrix{T}, Nothing}`: Exogenous covariates X (n×p) or nothing
 
 # Returns
-- `cd_stat::T`: Cragg-Donald minimum eigenvalue statistic
+- `cd_stat`: Cragg-Donald minimum eigenvalue statistic
 
 # Method
 
@@ -155,13 +197,13 @@ of the concentration parameter matrix.
 
 For single endogenous variable (L=1):
 ```
-CD = λ_min(Z'M_X Z / σ̂²)
+CD = π̂'Z'M_X Z π̂ / (K σ̂²)
 ```
 
 where:
 - M_X = I - X(X'X)^(-1)X' (residual maker for exogenous variables)
 - σ̂² = variance of first-stage residuals
-- λ_min = minimum eigenvalue
+- π̂ = first-stage coefficients of the instruments
 
 # Interpretation
 
@@ -170,7 +212,7 @@ where:
 - K=2: CD > 19.93
 - K=3: CD > 22.30
 
-For single instrument (K=1), CD ≈ F-statistic.
+With a single endogenous variable, CD equals the first-stage F-statistic of the instruments.
 
 # Example
 ```julia
@@ -193,41 +235,8 @@ function cragg_donald_stat(
     instruments::Matrix{T},
     covariates::Union{Matrix{T},Nothing} = nothing,
 ) where {T<:Real}
-    n = length(treatment)
-    K = size(instruments, 2)
-
-    # Residual maker for exogenous variables
-    if isnothing(covariates)
-        # No covariates: M_X = I - 11'/n (demean only)
-        one_vec = ones(T, n)
-        M_X = I - (one_vec * one_vec') / n
-    else
-        # With covariates: M_X = I - [1 X]([1 X]'[1 X])^(-1)[1 X]'
-        X_exog = hcat(ones(T, n), covariates)
-        M_X = I - X_exog * ((X_exog' * X_exog) \ X_exog')
-    end
-
-    # Residualize instruments: Z_resid = M_X * Z
-    Z_resid = M_X * instruments
-
-    # Residualize treatment: D_resid = M_X * D
-    D_resid = M_X * treatment
-
-    # First-stage residual variance
-    # Regress D_resid on Z_resid
-    β_fs = (Z_resid' * Z_resid) \ (Z_resid' * D_resid)
-    ε_fs = D_resid - Z_resid * β_fs
-    σ_sq = sum(ε_fs .^ 2) / (n - K - 1)
-
-    # Concentration parameter matrix
-    # For L=1 endogenous variable: Ω = Z'M_X Z / σ²
-    Omega = (Z_resid' * Z_resid) / σ_sq
-
-    # Cragg-Donald statistic = minimum eigenvalue
-    eigenvalues = eigvals(Omega)
-    cd_stat = minimum(real.(eigenvalues))  # real() handles numerical noise
-
-    return cd_stat
+    # With one endogenous variable the concentration matrix is a number, its own smallest eigenvalue
+    return first_stage_fstat(treatment, instruments, covariates)[1]
 end
 
 
