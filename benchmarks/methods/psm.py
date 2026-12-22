@@ -74,7 +74,7 @@ def benchmark_psm_ate_k3(
         seed=seed,
         n_repetitions=n_repetitions,
         n_warmup=n_warmup,
-        M=3,
+        n_neighbors=3,
         with_replacement=False,
     )
 
@@ -91,7 +91,7 @@ def benchmark_psm_ate_replacement(
         seed=seed,
         n_repetitions=n_repetitions,
         n_warmup=n_warmup,
-        M=1,
+        n_neighbors=1,
         with_replacement=True,
     )
 

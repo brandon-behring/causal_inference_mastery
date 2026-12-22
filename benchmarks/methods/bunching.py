@@ -46,9 +46,13 @@ def benchmark_bunching_estimator(
 
     def run_bunching():
         return bunching_estimator(
-            values=data["observed_value"],
-            threshold=data["threshold"],
+            data=data["observed_value"],
+            kink_point=data["threshold"],
+            # generate_bunching_data empties the 10% of the threshold just above it
+            bunching_width=0.1 * data["threshold"],
+            n_bins=50,
             polynomial_order=polynomial_order,
+            random_state=seed,
         )
 
     return benchmark_method(

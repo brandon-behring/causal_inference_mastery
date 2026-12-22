@@ -124,7 +124,7 @@ def adf_test(
     p_value = _adf_pvalue(adf_stat, regression, n_used)
 
     # Determine stationarity (reject unit root if stat < critical value)
-    is_stationary = p_value < alpha
+    is_stationary = bool(p_value < alpha)
 
     return ADFResult(
         statistic=adf_stat,
@@ -566,7 +566,7 @@ def kpss_test(
 
     # Determine stationarity (fail to reject H0 if stat < critical value)
     # Note: Opposite of ADF - we WANT to fail to reject for stationarity
-    is_stationary = p_value >= alpha
+    is_stationary = bool(p_value >= alpha)
 
     return KPSSResult(
         statistic=kpss_stat,
@@ -781,7 +781,7 @@ def phillips_perron_test(
     p_value = _adf_pvalue(z_t, regression, T)
 
     # Determine stationarity
-    is_stationary = p_value < alpha
+    is_stationary = bool(p_value < alpha)
 
     return PPResult(
         statistic=z_t,

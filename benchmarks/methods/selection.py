@@ -42,19 +42,13 @@ def benchmark_heckman_two_step(
 
     data = generate_selection_data(n=n, seed=seed)
 
-    # Filter to observed only for outcome model
-    mask = data["selection_indicator"] == 1
-
     # Stack covariates with exclusion restriction for selection equation
-    selection_covariates = np.column_stack([
-        data["covariates"],
-        data["exclusion_restriction"]
-    ])
+    selection_covariates = np.column_stack([data["covariates"], data["exclusion_restriction"]])
 
     def run_heckman():
         return heckman_two_step(
             outcome=data["outcome"],
-            selection_indicator=data["selection_indicator"],
+            selected=data["selection_indicator"],
             outcome_covariates=data["covariates"],
             selection_covariates=selection_covariates,
         )

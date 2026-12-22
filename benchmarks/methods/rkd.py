@@ -46,11 +46,11 @@ def benchmark_sharp_rkd(
     data = generate_rkd_data(n=n, seed=seed, design="sharp")
 
     def run_sharp_rkd():
-        rkd = SharpRKD(polynomial_order=polynomial_order)
+        rkd = SharpRKD(cutoff=data["kink_point"], polynomial_order=polynomial_order)
         return rkd.fit(
-            outcome=data["outcome"],
-            running_variable=data["running_variable"],
-            kink_point=data["kink_point"],
+            y=data["outcome"],
+            x=data["running_variable"],
+            d=data["treatment_intensity"],
         )
 
     return benchmark_method(
@@ -94,11 +94,11 @@ def benchmark_sharp_rkd_bandwidth_selection(
     data = generate_rkd_data(n=n, seed=seed, design="sharp")
 
     def run_with_bw():
-        rkd = SharpRKD(bandwidth="auto")
+        rkd = SharpRKD(cutoff=data["kink_point"], bandwidth="auto")
         return rkd.fit(
-            outcome=data["outcome"],
-            running_variable=data["running_variable"],
-            kink_point=data["kink_point"],
+            y=data["outcome"],
+            x=data["running_variable"],
+            d=data["treatment_intensity"],
         )
 
     return benchmark_method(
@@ -143,12 +143,11 @@ def benchmark_fuzzy_rkd(
     data = generate_rkd_data(n=n, seed=seed, design="fuzzy")
 
     def run_fuzzy_rkd():
-        rkd = FuzzyRKD()
+        rkd = FuzzyRKD(cutoff=data["kink_point"])
         return rkd.fit(
-            outcome=data["outcome"],
-            treatment=data["treatment_intensity"],
-            running_variable=data["running_variable"],
-            kink_point=data["kink_point"],
+            y=data["outcome"],
+            x=data["running_variable"],
+            d=data["treatment_intensity"],
         )
 
     return benchmark_method(

@@ -359,11 +359,11 @@ def _estimate_mte_grid(
         # Local linear regression of Y on P
         # Y = a + b*(P-p) + error
         X_local = np.column_stack([np.ones(len(P)), P - p])
-        W = np.diag(weights)
+        XtW = X_local.T * weights
 
         try:
-            XtWX = X_local.T @ W @ X_local
-            XtWY = X_local.T @ W @ Y
+            XtWX = XtW @ X_local
+            XtWY = XtW @ Y
 
             # Regularize
             XtWX += 1e-10 * np.eye(2)

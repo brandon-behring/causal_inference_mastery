@@ -102,8 +102,9 @@ class TestStratifiedATEStratumEdgeCases:
         # ATE in each stratum: (10-5)=5, (20-15)=5, (30-25)=5
         # Overall ATE = 5
         assert result["estimate"] == 5.0
-        # Variance should be zero in each stratum (n=1)
-        assert result["se"] < 1e-10
+        # One unit per arm leaves no variance within a stratum. The variance of each arm across
+        # the strata is used instead: var(10, 20, 30) = var(5, 15, 25) = 100.
+        assert np.isclose(result["se"], np.sqrt((100 + 100) / 3))
 
     def test_perfect_stratification(self):
         """All outcomes identical within treatment-stratum groups."""

@@ -19,7 +19,7 @@ using Random
 # Import Python implementation
 py"""
 import sys
-sys.path.insert(0, '/home/brandon_behring/Claude/causal_inference_mastery/src')
+sys.path.insert(0, $(normpath(joinpath(@__DIR__, "..", "..", "..", "src"))))
 from causal_inference.rct.estimators_permutation import permutation_test
 """
 

@@ -275,7 +275,7 @@ end
         D = rand(0:2, 100)  # Not binary
         Z = rand(100) .< 0.5
 
-        @test_throws ArgumentError cace_bayesian(Y, D, Z, quick=true, seed=42)
+        @test_throws "treatment must be binary" cace_bayesian(Y, D, Z, quick=true, seed=42)
     end
 
     @testset "Non-binary instrument raises error" begin
@@ -283,7 +283,7 @@ end
         D = rand(100) .< 0.5
         Z = rand(0:2, 100)  # Not binary
 
-        @test_throws ArgumentError cace_bayesian(Y, D, Z, quick=true, seed=42)
+        @test_throws "instrument must be binary" cace_bayesian(Y, D, Z, quick=true, seed=42)
     end
 end
 

@@ -45,7 +45,7 @@ def benchmark_dml_cre(
     BenchmarkResult
         Benchmark result.
     """
-    from src.causal_inference.panel import dml_cre
+    from src.causal_inference.panel import PanelData, dml_cre
 
     data = generate_panel_data(
         n_units=n_units,
@@ -53,14 +53,16 @@ def benchmark_dml_cre(
         seed=seed,
     )
 
+    panel = PanelData(
+        outcomes=data["outcome"],
+        treatment=data["treatment"],
+        covariates=data["covariates"],
+        unit_id=data["unit_id"],
+        time=data["time_id"],
+    )
+
     def run_dml_cre():
-        return dml_cre(
-            outcome=data["outcome"],
-            treatment=data["treatment"],
-            covariates=data["covariates"],
-            unit_id=data["unit_id"],
-            n_folds=n_folds,
-        )
+        return dml_cre(panel, n_folds=n_folds)
 
     return benchmark_method(
         func=run_dml_cre,
@@ -104,7 +106,7 @@ def benchmark_dml_cre_continuous(
     BenchmarkResult
         Benchmark result.
     """
-    from src.causal_inference.panel import dml_cre_continuous
+    from src.causal_inference.panel import PanelData, dml_cre_continuous
     import numpy as np
 
     data = generate_panel_data(
@@ -117,14 +119,16 @@ def benchmark_dml_cre_continuous(
     rng = np.random.default_rng(seed)
     continuous_treatment = data["treatment"] + rng.normal(0, 0.5, len(data["treatment"]))
 
+    panel = PanelData(
+        outcomes=data["outcome"],
+        treatment=continuous_treatment,
+        covariates=data["covariates"],
+        unit_id=data["unit_id"],
+        time=data["time_id"],
+    )
+
     def run_dml_cre_cont():
-        return dml_cre_continuous(
-            outcome=data["outcome"],
-            treatment=continuous_treatment,
-            covariates=data["covariates"],
-            unit_id=data["unit_id"],
-            n_folds=n_folds,
-        )
+        return dml_cre_continuous(panel, n_folds=n_folds)
 
     return benchmark_method(
         func=run_dml_cre_cont,
@@ -169,7 +173,7 @@ def benchmark_panel_rif_qte(
     BenchmarkResult
         Benchmark result.
     """
-    from src.causal_inference.panel import panel_rif_qte
+    from src.causal_inference.panel import PanelData, panel_rif_qte
 
     data = generate_panel_data(
         n_units=n_units,
@@ -177,14 +181,16 @@ def benchmark_panel_rif_qte(
         seed=seed,
     )
 
+    panel = PanelData(
+        outcomes=data["outcome"],
+        treatment=data["treatment"],
+        covariates=data["covariates"],
+        unit_id=data["unit_id"],
+        time=data["time_id"],
+    )
+
     def run_panel_qte():
-        return panel_rif_qte(
-            outcome=data["outcome"],
-            treatment=data["treatment"],
-            covariates=data["covariates"],
-            unit_id=data["unit_id"],
-            quantiles=list(quantiles),
-        )
+        return [panel_rif_qte(panel, quantile=q) for q in quantiles]
 
     return benchmark_method(
         func=run_panel_qte,

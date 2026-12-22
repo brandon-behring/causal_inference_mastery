@@ -51,8 +51,8 @@ def benchmark_cace_2sls(
         family="principal_strat",
         sample_size=n,
         outcome=data["outcome"],
-        assignment=data["assignment"],
-        received=data["received"],
+        treatment=data["received"],
+        instrument=data["assignment"],
         n_repetitions=n_repetitions,
         n_warmup=n_warmup,
     )
@@ -95,8 +95,8 @@ def benchmark_cace_em(
     def run_cace_em():
         return cace_em(
             outcome=data["outcome"],
-            assignment=data["assignment"],
-            received=data["received"],
+            treatment=data["received"],
+            instrument=data["assignment"],
             max_iter=max_iter,
         )
 

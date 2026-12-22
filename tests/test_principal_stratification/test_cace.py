@@ -693,6 +693,7 @@ class TestCACEEM:
 class TestCACEEMMonteCarlo:
     """Monte Carlo validation for EM algorithm."""
 
+    @pytest.mark.slow  # 1,000 EM fits
     def test_em_unbiased_1000_runs(self):
         """
         Monte Carlo: EM should be approximately unbiased.
