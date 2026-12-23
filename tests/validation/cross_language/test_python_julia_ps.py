@@ -17,6 +17,7 @@ try:
         julia_cace_2sls,
         julia_wald_estimator,
         julia_cace_em,
+        julia_cace_bayesian,
     )
 
     JULIA_AVAILABLE = is_julia_available()

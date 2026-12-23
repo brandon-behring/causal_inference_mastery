@@ -130,8 +130,11 @@ struct CACEProblem{T<:Real, P<:NamedTuple} <: AbstractPSProblem{T,P}
         n = length(outcome)
 
         # Convert to Bool
-        treatment = convert(Vector{Bool}, treatment .!= 0)
-        instrument = convert(Vector{Bool}, instrument .!= 0)
+        for (name, values) in (("treatment", treatment), ("instrument", instrument))
+            all(in((0, 1)), values) || throw(ArgumentError("$name must be binary (0 or 1)"))
+        end
+        treatment = Vector{Bool}(treatment)
+        instrument = Vector{Bool}(instrument)
 
         # Validate dimensions
         if length(treatment) != n

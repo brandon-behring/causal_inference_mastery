@@ -1,7 +1,7 @@
 """Benchmarks for Quantile Treatment Effects (QTE).
 
 Methods benchmarked:
-- unconditional_qte: Unconditional QTE via inverse propensity weighting
+- unconditional_qte: Unconditional QTE as a difference of quantiles
 - conditional_qte: Conditional QTE with covariate adjustment
 """
 
@@ -20,8 +20,8 @@ def benchmark_unconditional_qte(
 ) -> BenchmarkResult:
     """Benchmark unconditional QTE.
 
-    IPW-based quantile treatment effects.
-    Requires propensity estimation + weighted quantile regression.
+    Difference of the two groups' quantiles, with bootstrap inference.
+    Each requested quantile is one call.
 
     Parameters
     ----------
@@ -46,12 +46,15 @@ def benchmark_unconditional_qte(
     data = generate_qte_data(n=n, seed=seed, distribution="heavy_tailed")
 
     def run_uqte():
-        return unconditional_qte(
-            outcome=data["outcome"],
-            treatment=data["treatment"],
-            covariates=data["covariates"],
-            quantiles=list(quantiles),
-        )
+        return [
+            unconditional_qte(
+                outcome=data["outcome"],
+                treatment=data["treatment"],
+                quantile=q,
+                random_state=seed,
+            )
+            for q in quantiles
+        ]
 
     return benchmark_method(
         func=run_uqte,
@@ -98,12 +101,15 @@ def benchmark_conditional_qte(
     data = generate_qte_data(n=n, seed=seed, distribution="heavy_tailed")
 
     def run_cqte():
-        return conditional_qte(
-            outcome=data["outcome"],
-            treatment=data["treatment"],
-            covariates=data["covariates"],
-            quantiles=list(quantiles),
-        )
+        return [
+            conditional_qte(
+                outcome=data["outcome"],
+                treatment=data["treatment"],
+                covariates=data["covariates"],
+                quantile=q,
+            )
+            for q in quantiles
+        ]
 
     return benchmark_method(
         func=run_cqte,
@@ -156,8 +162,8 @@ def benchmark_unconditional_qte_band(
         return unconditional_qte_band(
             outcome=data["outcome"],
             treatment=data["treatment"],
-            covariates=data["covariates"],
             quantiles=quantiles.tolist(),
+            random_state=seed,
         )
 
     return benchmark_method(

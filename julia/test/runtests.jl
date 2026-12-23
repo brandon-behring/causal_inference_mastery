@@ -55,6 +55,11 @@ end
     include("rdd/runtests.jl")
 end
 
+# IV Estimators (Phase 4)
+@safetestset "IV Estimators" begin
+    include("iv/runtests.jl")
+end
+
 # Observational IPW/DR (Session 32+)
 @safetestset "Observational Estimators" begin
     include("observational/runtests.jl")

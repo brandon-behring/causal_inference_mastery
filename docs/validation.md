@@ -1,6 +1,6 @@
 # 6-Layer Validation Architecture
 
-Every estimator in causal-inference-mastery is validated through a rigorous 6-layer testing architecture.
+The tests of causal-inference-mastery have six layers. The code on this page is schematic: it shows the pattern, not the interface.
 
 ## Layer 1: Known-Answer Validation
 
@@ -12,7 +12,7 @@ result = estimator.fit(known_data)
 assert abs(result.ate - 2.0) < 1e-10
 ```
 
-**Coverage**: All 26 method families.
+**Coverage**: All 25 method families.
 
 ## Layer 2: Adversarial Testing
 
@@ -46,18 +46,15 @@ def test_did_coverage():
 
 ## Layer 4: Cross-Language Validation
 
-Python and Julia implementations must agree to 10 decimal places:
+The Python and Julia implementations are compared on the same data. The tolerance depends on the comparison: a relative 1e-10 in some, 1% to 30% in most, up to 50% in a few.
 
-$$|\hat{\theta}_{Python} - \hat{\theta}_{Julia}| < 10^{-10}$$
-
-**Coverage**: 25/25 method families validated (as of Session 184).
+**State** (December 2026): of 344 comparison tests 230 pass, 111 fail and 3 are skipped; [#14](https://github.com/brandon-behring/causal_inference_mastery/issues/14) lists the causes. No workflow runs them.
 
 ## Layer 5: R Triangulation
 
-Compare against established R packages (e.g., `fixest`, `rdrobust`, `AER`, `grf`):
+These tests compare with established R packages (e.g., `fixest`, `rdrobust`, `AER`, `grf`):
 
 ```python
-@pytest.mark.cross_language
 def test_iv_matches_r():
     """2SLS should match R's AER::ivreg to 6 decimals."""
     python_result = TwoStageLeastSquares().fit(data)
@@ -65,7 +62,7 @@ def test_iv_matches_r():
     assert abs(python_result.coefficient - r_result) < 1e-6
 ```
 
-**Coverage**: 25/25 method families validated.
+**State**: They run only where R, `rpy2` and the R packages are installed, and no workflow runs them. The comparisons for MTE, QTE, VAR and VECM are always skipped, because of a missing import ([#14](https://github.com/brandon-behring/causal_inference_mastery/issues/14)).
 
 ## Layer 6: Golden Reference
 
@@ -78,31 +75,27 @@ def test_golden_reference():
     assert result.to_dict() == expected
 ```
 
-**Coverage**: 11 frozen golden tests.
+**Coverage**: 35 tests of frozen results.
 
 ## Validation Metrics
 
 | Metric | Target | Current |
 |--------|--------|---------|
-| Test functions | — | 3,854 |
-| Julia assertions | — | 5,121 |
-| Coverage | ≥ 90% | 90%+ |
-| Known bugs | 0 | 0 |
-| Cross-language parity | 25/25 | 25/25 |
-| R triangulation | 25/25 | 25/25 |
+| Test functions | — | 4,223 |
+| Julia assertions | — | 5,225 |
+| Coverage | ≥ 84% | 84.8% |
+| Monte Carlo tests that pass | 227 | 205 |
+| Python–Julia comparisons that pass | 344 | 230 |
+| Known bugs | 0 | [open issues](https://github.com/brandon-behring/causal_inference_mastery/issues?q=is%3Aissue+is%3Aopen+label%3Atracked) |
 
 ## Test Markers
 
 ```bash
-# Run only fast tests
-pytest -m "not slow and not monte_carlo"
+# Everything but the long simulations
+pytest tests/ -n auto -m "not slow and not monte_carlo"
 
-# Run Monte Carlo validation
-pytest -m monte_carlo
-
-# Run cross-language tests (requires Julia)
-pytest -m cross_language
-
-# Run R triangulation (requires rpy2)
-pytest -m "not mcmc" --ignore=tests/validation/r_triangulation
+# One part at a time: --no-cov, because a part alone does not reach the coverage gate
+pytest tests/validation/monte_carlo --no-cov
+pytest tests/validation/cross_language --no-cov   # needs Julia and juliacall
+pytest tests/validation/r_triangulation --no-cov  # needs R and rpy2
 ```

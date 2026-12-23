@@ -11,14 +11,14 @@ doubly_robust : Doubly robust (AIPW) estimation
 tmle : Targeted Maximum Likelihood Estimation
 """
 
-from src.causal_inference.observational.propensity import (
+from .propensity import (
     estimate_propensity,
     trim_propensity,
     stabilize_weights,
 )
-from src.causal_inference.observational.ipw import ipw_ate_observational
-from src.causal_inference.observational.doubly_robust import dr_ate
-from src.causal_inference.observational.tmle import tmle_ate
+from .ipw import ipw_ate_observational
+from .doubly_robust import dr_ate
+from .tmle import tmle_ate
 
 __all__ = [
     "estimate_propensity",

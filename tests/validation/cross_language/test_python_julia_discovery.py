@@ -81,7 +81,7 @@ def generate_discovery_test_data(
     return {
         "data": data,
         "true_dag": dag,
-        "true_adjacency": dag.adjacency_matrix,
+        "true_adjacency": dag.adjacency,
         "B": B,
         "n_vars": n_vars,
         "n_samples": n_samples,
@@ -206,11 +206,16 @@ class TestPCOrientationParity:
 class TestLiNGAMCausalOrderParity:
     """Test LiNGAM causal order matches between Python and Julia."""
 
-    def test_causal_order_matches(self):
-        """Causal order should match element-wise."""
-        # Use Laplace noise for LiNGAM
+    @pytest.mark.parametrize(
+        "noise_type, seed", [("gaussian", 4), ("gaussian", 18), ("laplace", 9), ("uniform", 3)]
+    )
+    def test_causal_order_matches(self, noise_type, seed):
+        """Causal order should match element-wise.
+
+        With Gaussian noise the order depends on small differences of the scores.
+        """
         test_data = generate_discovery_test_data(
-            n_vars=4, n_samples=1000, noise_type="laplace", seed=42
+            n_vars=8, n_samples=500, edge_prob=0.4, noise_type=noise_type, seed=seed
         )
 
         py_result = direct_lingam(test_data["data"], seed=42)
@@ -234,7 +239,7 @@ class TestLiNGAMCausalOrderParity:
 
         # DAG adjacency should match
         np.testing.assert_array_equal(
-            py_result.dag.adjacency_matrix,
+            py_result.dag.adjacency,
             jl_result["dag_adjacency"],
             err_msg="DAG adjacency mismatch",
         )
@@ -248,13 +253,12 @@ class TestLiNGAMCausalOrderParity:
         py_result = direct_lingam(test_data["data"], seed=42)
         jl_result = julia_direct_lingam(test_data["data"], seed=42)
 
-        # Coefficients should be close (rtol=0.10 for estimation noise)
+        # Both run the same regressions on the same data
         np.testing.assert_allclose(
             py_result.adjacency_matrix,
             jl_result["adjacency_matrix"],
-            rtol=0.10,
-            atol=0.05,
-            err_msg="Adjacency coefficients differ significantly",
+            rtol=1e-8,
+            err_msg="Adjacency coefficients differ",
         )
 
 

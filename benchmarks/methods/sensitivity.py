@@ -50,11 +50,15 @@ def benchmark_e_value(
         covariates=data["covariates"],
     )
 
+    # A continuous outcome: the E-value needs the effect in standard deviations
+    sd = data["outcome"].std(ddof=1)
+
     def run_e_value():
         return e_value(
-            estimate=result["ate"],
-            se=result["se"],
-            outcome_type="continuous",
+            estimate=result["estimate"] / sd,
+            ci_lower=result["ci_lower"] / sd,
+            ci_upper=result["ci_upper"] / sd,
+            effect_type="smd",
         )
 
     return benchmark_method(
@@ -76,8 +80,8 @@ def benchmark_rosenbaum_bounds(
 ) -> BenchmarkResult:
     """Benchmark Rosenbaum sensitivity bounds.
 
-    Computes upper bounds on p-values under hidden bias.
-    Involves sign-score test with binomial calculations.
+    Computes bounds on the p-value of the Wilcoxon signed-rank test under hidden bias,
+    on simulated matched pairs.
 
     Parameters
     ----------
@@ -98,27 +102,20 @@ def benchmark_rosenbaum_bounds(
         Benchmark result.
     """
     from src.causal_inference.sensitivity import rosenbaum_bounds
-    from src.causal_inference.psm import psm_ate
     import numpy as np
 
-    data = generate_observational_data(n=n, seed=seed)
-
-    # Get matched pairs from PSM
-    psm_result = psm_ate(
-        outcomes=data["outcome"],
-        treatment=data["treatment"],
-        covariates=data["covariates"],
-    )
-
-    # Create matched pair differences
+    # Simulated matched pairs, with differences ~ N(2, 1)
     rng = np.random.default_rng(seed)
     n_pairs = min(100, n // 4)
-    pair_diffs = rng.normal(2.0, 1.0, n_pairs)  # Simulated pair differences
+    control_outcomes = rng.normal(0.0, 1.0, n_pairs)
+    treated_outcomes = control_outcomes + rng.normal(2.0, 1.0, n_pairs)
 
     def run_rosenbaum():
         return rosenbaum_bounds(
-            paired_differences=pair_diffs,
-            gamma_values=np.linspace(1.0, gamma_max, 10),
+            treated_outcomes=treated_outcomes,
+            control_outcomes=control_outcomes,
+            gamma_range=(1.0, gamma_max),
+            n_gamma=10,
         )
 
     return benchmark_method(

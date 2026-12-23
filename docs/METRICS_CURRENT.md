@@ -1,7 +1,6 @@
 # Repository Metrics
 
-**Generated**: 2025-12-31 22:46
-**Session**: 164
+**Generated**: 2026-12-22 10:56
 **Generator**: `scripts/update_metrics.py`
 
 ---
@@ -10,10 +9,10 @@
 
 | Metric | Count |
 |--------|-------|
-| Python test functions (`def test_*`) | 3,854 |
-| Julia test assertions (`@test`) | 5,121 |
-| Total test assertions | 8,975 |
-| Pytest collected (actual runnable) | 3,869 |
+| Python test functions (`def test_*`) | 4,223 |
+| Julia test assertions (`@test`) | 5,225 |
+| Total test assertions | 9,448 |
+| Pytest collected (actual runnable) | 4,389 |
 | Collection errors | 0 |
 
 ---
@@ -22,13 +21,13 @@
 
 | Language | Directory | Lines (non-empty) |
 |----------|-----------|-------------------|
-| Python | `src/` | 54,728 |
-| Julia | `julia/src/` | 43,699 |
-| **Total** | | **98,427** |
+| Python | `src/` | 54,333 |
+| Julia | `julia/src/` | 43,566 |
+| **Total** | | **97,899** |
 
 ---
 
-## Method Families (26)
+## Method Families (25)
 
 - `bayesian`
 - `bounds`
@@ -55,7 +54,6 @@
 - `sensitivity`
 - `shift_share`
 - `timeseries`
-- `utils`
 
 ---
 

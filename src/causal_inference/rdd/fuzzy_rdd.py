@@ -22,7 +22,7 @@ from scipy import stats
 
 from ..iv.two_stage_least_squares import TwoStageLeastSquares
 from .bandwidth import imbens_kalyanaraman_bandwidth, cct_bandwidth
-from src.causal_inference.utils.validation import (
+from ..utils.validation import (
     validate_arrays_same_length,
     validate_finite,
 )
@@ -175,10 +175,10 @@ def _weighted_2sls(
     # Treatment effect is coefficient on D_hat (index 1)
     coef = beta_second[1]
 
-    # Standard errors (robust, using actual D not D_hat for proper IV SEs)
-    # Residuals from structural equation
-    Y_fitted = W2 @ beta_second
-    resid_struct = (Y - Y_fitted) * sqrt_w
+    # Standard errors (robust). The residuals are those of the structural equation, with the
+    # observed D: W2 holds D_hat, and its residuals would add coef * (D - D_hat) to the error.
+    W2_observed = np.column_stack([np.ones(n), D, X])
+    resid_struct = (Y - W2_observed @ beta_second) * sqrt_w
 
     # Robust variance using sandwich estimator
     # V = (W'W)^-1 W' diag(e^2) W (W'W)^-1
@@ -315,13 +315,13 @@ class FuzzyRDD:
     >>>
     >>> # Fit Fuzzy RDD
     >>> rdd = FuzzyRDD(cutoff=0.0, bandwidth='ik')
-    >>> rdd.fit(Y, X, D)
+    >>> rdd = rdd.fit(Y, X, D)
     >>> print(f"LATE: {rdd.coef_:.3f} (SE: {rdd.se_:.3f})")
-    >>> print(f"Compliance rate: {rdd.compliance_rate_:.2%}")
+    LATE: 1.913 (SE: 0.393)
+    >>> print(f"Compliance rate: {rdd.compliance_rate_:.0%}")
+    Compliance rate: 62%
     >>> print(f"First-stage F: {rdd.first_stage_f_stat_:.1f}")
-    LATE: 2.000 (SE: 0.200)
-    Compliance rate: 60%
-    First-stage F: 120.5
+    First-stage F: 67.9
 
     Notes
     -----

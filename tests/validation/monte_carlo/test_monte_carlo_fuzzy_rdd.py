@@ -261,9 +261,9 @@ class TestFuzzyRDDMonteCarloLowCompliance:
         Test Fuzzy RDD with low compliance (n=500).
 
         Validation:
-        - Bias < 0.20 (relaxed for weak instrument)
+        - Median bias < 0.20 (relaxed for weak instrument)
         - Coverage: 90-97% (relaxed lower bound)
-        - SE accuracy < 0.20
+        - SE accuracy < 0.20, from quartiles and medians
         - F-statistic > 8 (borderline weak)
         - Weak instrument warning triggered in some runs
         """
@@ -303,9 +303,14 @@ class TestFuzzyRDDMonteCarloLowCompliance:
         f_stats = np.array(f_stats)
 
         # Validate
-        bias = np.mean(estimates) - true_late
+        # With a single instrument the 2SLS estimator has no finite mean or variance, and with a
+        # weak one a few of the 1000 estimates are enormous. So compare quantities that exist:
+        # medians, and the interquartile range expressed as the SD of a normal distribution.
+        bias = np.median(estimates) - true_late
         coverage = np.mean((ci_lowers <= true_late) & (ci_uppers >= true_late))
-        se_accuracy = abs(np.std(estimates) - np.mean(ses)) / np.std(estimates)
+        q25, q75 = np.percentile(estimates, [25, 75])
+        robust_sd = (q75 - q25) / 1.349
+        se_accuracy = abs(robust_sd - np.median(ses)) / robust_sd
 
         assert abs(bias) < 0.20, f"Bias too large with low compliance: {bias:.3f} (threshold: 0.20)"
         assert 0.90 <= coverage <= 1.00, (

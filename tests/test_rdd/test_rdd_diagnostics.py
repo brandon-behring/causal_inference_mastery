@@ -12,6 +12,7 @@ Validates:
 import numpy as np
 import pytest
 import pandas as pd
+from scipy.stats import norm
 
 from src.causal_inference.rdd.rdd_diagnostics import (
     mccrary_density_test,
@@ -44,9 +45,108 @@ class TestMcCraryDensityTest:
 
         theta, p_value, interpretation = mccrary_density_test(X, cutoff)
 
-        # Bunching → |θ| > 0 (direction depends on which side)
-        # We can't be sure of sign, but should detect discontinuity
-        assert p_value < 0.10, f"Expected p < 0.10 with bunching, got {p_value:.3f}"
+        # Bunching above the cutoff → θ > 0
+        assert theta > 0
+        assert p_value < 0.05, f"Expected p < 0.05 with bunching, got {p_value:.3f}"
+
+    def test_mccrary_does_not_depend_on_the_unit(self):
+        """Measuring the running variable in another unit changes neither θ nor p."""
+        uniform = np.random.RandomState(0).uniform(-1, 1, 1000)
+        with_empty_bins = np.concatenate([uniform[np.abs(uniform) > 0.2], [-0.1] * 20])
+
+        for X in (uniform, with_empty_bins):
+            theta, p_value, _ = mccrary_density_test(X, 0.0)
+            for unit in (2.0**-40, 0.01, 5.0, 2.0**40):
+                theta_unit, p_unit, _ = mccrary_density_test(X * unit, 0.0)
+                assert np.isclose(theta_unit, theta, rtol=1e-6)
+                assert np.isclose(p_unit, p_value, rtol=1e-6)
+
+    @pytest.mark.parametrize("share_below", [0.01, 0.05])
+    def test_mccrary_accepts_a_cutoff_near_the_edge(self, share_below):
+        """Few observations below the cutoff leave bins empty by chance."""
+        rejections = [
+            mccrary_density_test(np.random.RandomState(seed).uniform(0, 1, 2000), share_below)[1]
+            < 0.05
+            for seed in range(100)
+        ]
+
+        assert np.mean(rejections) <= 0.05
+
+    def test_mccrary_detects_units_moved_across_the_cutoff(self):
+        """Units just below the cutoff that report a value just above it leave a hole."""
+        X = np.random.RandomState(0).uniform(-5, 5, 1000)
+        X = np.where((X > -0.3) & (X < 0), -X, X)
+
+        theta, p_value, _ = mccrary_density_test(X, 0.0)
+
+        assert theta > 0
+        assert p_value < 0.001
+
+    def test_mccrary_needs_a_density_on_both_sides(self):
+        """If every observation on the right lies on the cutoff, there is no density there."""
+        X = np.concatenate([np.linspace(-1, -0.1, 30), np.zeros(30)])
+
+        assert mccrary_density_test(X, 0.0) == (0.0, 1.0, "Insufficient data for McCrary test")
+
+    @pytest.mark.parametrize("value", [np.nan, np.inf])
+    def test_mccrary_rejects_missing_values(self, value):
+        """A missing value is an error, not "no evidence of manipulation"."""
+        X = np.random.RandomState(0).uniform(-1, 1, 500)
+        X[3] = value
+        with pytest.raises(ValueError, match="NaN or infinite"):
+            mccrary_density_test(X, 0.0)
+
+    @pytest.mark.parametrize("bandwidth", [0, -1.0, np.nan, np.inf])
+    def test_mccrary_rejects_an_invalid_bandwidth(self, bandwidth):
+        X = np.random.RandomState(0).uniform(-1, 1, 500)
+        with pytest.raises(ValueError, match="bandwidth"):
+            mccrary_density_test(X, 0.0, bandwidth=bandwidth)
+
+    def test_mccrary_with_most_observations_at_one_value(self):
+        """The interquartile range is 0, and the bandwidth comes from the standard deviation."""
+        uniform = np.random.RandomState(0).uniform(-1, 1, 200)
+        X = np.concatenate([np.full(800, 0.02), uniform])
+
+        theta, p_value, _ = mccrary_density_test(X, 0.0)
+
+        assert theta > 0
+        assert p_value < 0.001
+
+    def test_mccrary_standard_error(self):
+        """θ / SE of a fixed sample, with the standard error computed by hand.
+
+        80% of the points lie above the cutoff, equally spaced, so that the densities are 0.04
+        and 0.16.
+        """
+        X = np.concatenate([-(np.arange(200) + 0.5) / 40, (np.arange(800) + 0.5) / 160])
+
+        theta, p_value, _ = mccrary_density_test(X, 0.0, bandwidth=2.0)
+
+        assert theta == pytest.approx(np.log(4), abs=0.1)
+        standard_error = np.sqrt(30 * 0.8727 * (1 / 2 + 1 / 2) / (1000 * 0.1))
+        assert p_value == pytest.approx(2 * norm.sf(theta / standard_error), rel=0.1)
+
+    def test_mccrary_accepts_unequal_sides(self):
+        """A smooth density with the cutoff off centre is not reported as manipulation."""
+        rejections = [
+            mccrary_density_test(np.random.RandomState(seed).normal(-0.5, 1, 4000), 0.0)[1] < 0.05
+            for seed in range(100)
+        ]
+
+        assert np.mean(rejections) <= 0.05
+
+    def test_mccrary_accepts_a_skewed_density(self):
+        """With a long right tail, the bins are wider than the bandwidth.
+
+        The density at the cutoff is then that of the nearest bin, not the mean of all bins.
+        """
+        rejections = [
+            mccrary_density_test(np.random.RandomState(seed).exponential(1, 4000) - 1, 0.0)[1]
+            < 0.05
+            for seed in range(100)
+        ]
+
+        assert np.mean(rejections) <= 0.1
 
     def test_mccrary_bandwidth_auto(self, sharp_rdd_linear_dgp):
         """Test that automatic bandwidth selection works."""
@@ -269,8 +369,5 @@ class TestDiagnosticIntegration:
 
         _, p_value, interpretation = mccrary_density_test(X, cutoff)
 
-        # Should detect bunching
-        assert p_value < 0.15, f"Expected p < 0.15 with bunching, got {p_value:.3f}"
-        # Interpretation should mention manipulation if p < 0.05
-        if p_value < 0.05:
-            assert "manipulation" in interpretation.lower()
+        assert p_value < 0.05, f"Expected p < 0.05 with bunching, got {p_value:.3f}"
+        assert "potential manipulation" in interpretation.lower()

@@ -39,9 +39,11 @@ For k-class estimator:
 β̂_k = (D'M_k D)^(-1) D'M_k Y
 ```
 
-where M_k = M_X - k(M_X - P_Z) and:
-- M_X = I - X(X'X)^(-1)X' (residual maker for exogenous variables)
-- P_Z = Z(Z'Z)^(-1)Z' (projection onto instruments)
+where M_k = M_X - k M_Z and:
+- M_X = I - X(X'X)^(-1)X' (residual maker for exogenous variables, the constant included)
+- M_Z = I - [Z X]([Z X]'[Z X])^(-1)[Z X]' (residual maker for all instruments)
+
+With k = 1 this is 2SLS, with k = 0 it is OLS.
 
 ## LIML Choice of k
 
@@ -50,7 +52,7 @@ LIML sets k = λ_min, the smallest eigenvalue of:
 (Y D)'M_X(Y D) / (Y D)'M_Z(Y D)
 ```
 
-where M_Z = I - [Z X]([Z X]'[Z X])^(-1)[Z X]'.
+It is never below 1, and equals 1 with a single instrument, where LIML and 2SLS coincide.
 
 ## Fuller's Modification
 
@@ -127,9 +129,7 @@ Estimate treatment effect using Limited Information Maximum Likelihood.
    - k = λ_min of (Y D)'M_X(Y D) / (Y D)'M_Z(Y D)
    - Fuller modification: k → k - α/(n - K - p - 1) if fuller > 0
 
-2. **K-Class Estimation**: Compute β̂_k
-   - Transform data using k
-   - Regress transformed Y on transformed D
+2. **K-Class Estimation**: β̂_k = D'M_k Y / D'M_k D, where M_k = M_X - k M_Z
 
 3. **Standard Errors**: Robust or classical
    - Adjust for k-class weighting
@@ -178,127 +178,61 @@ function solve(problem::IVProblem{T,P}, estimator::LIML) where {T<:Real,P<:Named
     # Compute LIML k
     # ========================================================================
 
-    # Build matrices
-    # W = [Y D] (n × 2 for L=1 endogenous variable)
-    W = hcat(y, d)
+    # Partial out the constant and the covariates. The structural equation becomes
+    # ỹ = β d̃ + ũ, so β is estimated with the intercept and the coefficients of X in the model.
+    partial_out, instruments, df = _iv_projections(Z, X)
+    ỹ, d̃ = partial_out(y), partial_out(d)
 
-    # Instruments matrix: [1 Z X] or [1 Z]
-    if isnothing(X)
-        Z_full = hcat(ones(T, n), Z)
+    # P_Z A and M_Z A for a partialled-out A: the part that the instruments explain, and the rest
+    project(A) = instruments * (instruments' * A)
+    residualize(A) = A - project(A)
+
+    # Smallest root of (W'M_X W)v = k (W'M_Z W)v, where W = [Y D]. The root stays the same if Y is
+    # replaced by its residual on D and both columns are brought to unit length. Then W'M_X W is
+    # the identity, and k is one over the largest eigenvalue of W'M_Z W. This also works if the
+    # first stage is perfect, where W'M_Z W is singular.
+    u_ols = ỹ - dot(d̃, ỹ) / dot(d̃, d̃) * d̃
+    k_liml = if norm(u_ols) <= n * eps() * norm(ỹ)
+        1.0  # Y is an exact linear function of D: every k gives the same estimate
     else
-        Z_full = hcat(ones(T, n), Z, X)
+        W_res = residualize(hcat(u_ols / norm(u_ols), d̃ / norm(d̃)))
+        largest = maximum(eigvals(Symmetric(W_res' * W_res)))
+        largest > (n * eps())^2 || throw(
+            ArgumentError("LIML needs noise: the instruments explain both Y and D exactly"),
+        )
+        1 / largest
     end
 
-    # Exogenous variables matrix: [1 X] or [1]
-    if isnothing(X)
-        X_full = ones(T, n, 1)
-    else
-        X_full = hcat(ones(T, n), X)
-    end
-
-    # Projection matrices
-    # P_Z = Z_full(Z_full'Z_full)^(-1)Z_full'
-    P_Z = Z_full * ((Z_full' * Z_full) \ Z_full')
-
-    # M_Z = I - P_Z (residual maker for instruments)
-    M_Z = I - P_Z
-
-    # M_X = I - X_full(X_full'X_full)^(-1)X_full'
-    M_X = I - X_full * ((X_full' * X_full) \ X_full')
-
-    # Compute k as smallest eigenvalue of:
-    # (W'M_X W)^(-1) (W'M_Z W)
-    # Equivalently: solve generalized eigenvalue problem
-    # (W'M_Z W)v = λ(W'M_X W)v
-
-    A = W' * M_Z * W  # 2×2 matrix (changed from P_Z to M_Z)
-    B = W' * M_X * W  # 2×2 matrix
-
-    # Solve generalized eigenvalue problem Av = λBv
-    # Equivalent to: B^(-1)Av = λv
-    eigenvalues = eigvals(B \ A)
-
-    # LIML k = minimum eigenvalue
-    k_liml = minimum(real.(eigenvalues))
-
-    # Fuller's modification: k → k - α/(n - K - p - 1)
-    if estimator.fuller > 0.0
-        df = n - K - p - 1
-        if df <= 0
-            throw(
-                ArgumentError(
-                    "Insufficient degrees of freedom for Fuller modification\n" *
-                    "n=$n, K=$K, p=$p → df=$df ≤ 0\n" *
-                    "Need n > K + p + 1",
-                ),
-            )
-        end
-        k_fuller = k_liml - estimator.fuller / df
-        k = k_fuller
-    else
-        k = k_liml
-    end
+    # Fuller's modification: k → k - α/(n - K - p - 1); α = 0 is LIML
+    k = k_liml - estimator.fuller / df
 
     # ========================================================================
     # K-Class Estimation
     # ========================================================================
 
-    # K-class estimator: β̂_k = (D'M_k D)^(-1) D'M_k Y
-    # where M_k = M_X - k(M_X - P_Z) = (1-k)M_X + kP_Z
+    # β̂_k = (D'M_k D)^(-1) D'M_k Y, where M_k = M_X - k M_Z. For partialled-out data that is
+    # P_Z + (1 - k) M_Z. Each part gets its own product, because k is large where M_Z leaves little.
+    explained, unexplained = project(hcat(ỹ, d̃)), residualize(hcat(ỹ, d̃))
+    moments = explained' * explained + (1 - k) * (unexplained' * unexplained)
+    β_liml = moments[1, 2] / moments[2, 2]
 
-    # Transformed instruments: M_k = (1-k)M_X + kP_Z
-    # Apply to D and Y
-    D_transformed = ((1 - k) * M_X + k * P_Z) * d
-    Y_transformed = ((1 - k) * M_X + k * P_Z) * y
-
-    # Add intercept (if needed - depends on whether X_full already has it)
-    # For simplicity, regress transformed Y on transformed D without intercept
-    # (transformation already accounts for intercept via M_X)
-
-    # β̂_k = (D_t'D_t)^(-1) D_t'Y_t
-    β_liml = (D_transformed' * D_transformed) \ (D_transformed' * Y_transformed)
-
-    # Residuals
-    u = y - β_liml * d
+    # Residuals of the structural equation, with the observed D
+    u = ỹ - β_liml * d̃
 
     # ========================================================================
     # Standard Errors
     # ========================================================================
 
+    bread = 1 / moments[2, 2]
+
     if estimator.robust
-        # Robust standard error for k-class estimator
-        # V = σ̂² (D'M_k D)^(-1)
-        # where σ̂² accounts for heteroskedasticity
-
-        # Fitted values
-        y_fitted = β_liml * d
-        residuals = y - y_fitted
-
-        # Heteroskedasticity-robust variance
-        # For k-class: V = (D'M_k D)^(-1) D'M_k Ω M_k D (D'M_k D)^(-1)
-        Omega = Diagonal(residuals .^ 2)
-
-        # M_k = (1-k)M_X + kP_Z
-        M_k = (1 - k) * M_X + k * P_Z
-
-        # Bread: (D'M_k D)^(-1)
-        bread_inv = d' * M_k * d
-        bread = 1 / bread_inv
-
-        # Meat: D'M_k Ω M_k D
-        meat = d' * M_k * Omega * M_k * d
-
-        # Sandwich
-        V = bread * meat * bread
-
-        se_liml = sqrt(V)
-
+        # Heteroskedasticity-robust sandwich, with D projected onto the instruments in the meat
+        V = bread^2 * sum(abs2, explained[:, 2] .* u)
     else
-        # Classical standard error
-        σ_sq = sum(u .^ 2) / (n - 1)  # Residual variance
-        V = σ_sq / (d' * ((1 - k) * M_X + k * P_Z) * d)
-        se_liml = sqrt(V)
+        # Classical: V = σ² (D'M_k D)^(-1), where σ² = u'u / (n - rank(X) - 2)
+        V = bread * sum(abs2, u) / (df + K - 1)
     end
+    se_liml = sqrt(V)
 
     # ========================================================================
     # Inference
@@ -315,30 +249,8 @@ function solve(problem::IVProblem{T,P}, estimator::LIML) where {T<:Real,P<:Named
     # Overidentification Test
     # ========================================================================
 
-    overid_pvalue = if K > 1
-        # Sargan test with LIML residuals
-        if isnothing(X)
-            Z_overid = Z
-        else
-            Z_overid = hcat(Z, X)
-        end
-
-        Z_overid = hcat(ones(T, n), Z_overid)
-
-        β_overid = (Z_overid' * Z_overid) \ (Z_overid' * u)
-        u_overid = u - Z_overid * β_overid
-
-        TSS = sum((u .- mean(u)) .^ 2)
-        RSS = sum(u_overid .^ 2)
-        R_sq = 1 - RSS / TSS
-
-        sargan_stat = n * R_sq
-        df_overid = K - 1
-
-        1 - cdf(Chisq(df_overid), sargan_stat)
-    else
-        nothing
-    end
+    # Sargan test with LIML residuals
+    overid_pvalue = K > 1 ? _sargan_pvalue(u, instruments) : nothing
 
     # ========================================================================
     # Diagnostics
@@ -360,7 +272,7 @@ function solve(problem::IVProblem{T,P}, estimator::LIML) where {T<:Real,P<:Named
 
     estimator_name = estimator.fuller > 0.0 ? "Fuller-LIML" : "LIML"
 
-    return IVSolution(
+    return IVSolution{T}(
         β_liml,
         se_liml,
         ci_lower,

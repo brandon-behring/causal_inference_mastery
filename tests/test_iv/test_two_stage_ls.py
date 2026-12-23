@@ -424,3 +424,61 @@ class TestClusteredStandardErrors:
         assert iv_cluster.se_[0] >= iv_robust.se_[0] * 0.8, (
             f"Clustered SE ({iv_cluster.se_[0]:.4f}) should be >= 80% of robust SE ({iv_robust.se_[0]:.4f})"
         )
+
+
+class TestStandardErrorsAgainstLinearmodels:
+    """Every standard error equals that of linearmodels, an independent implementation.
+
+    The design is overidentified, with one control and heteroskedastic errors.
+    """
+
+    @pytest.fixture
+    def data(self):
+        rng = np.random.default_rng(11)
+        n = 900
+        X = rng.normal(size=(n, 1))
+        Z = rng.normal(size=(n, 3))
+        u = rng.normal(size=n) * (1 + 0.5 * np.abs(X[:, 0]))
+        D = Z @ [0.35, 0.25, 0.15] + 0.4 * X[:, 0] + 0.8 * u + rng.normal(size=n)
+        Y = 1 + 2 * D + 0.7 * X[:, 0] + u + rng.normal(size=n)
+        return Y, D, Z, X, np.repeat(np.arange(45), 20)
+
+    @pytest.mark.parametrize(
+        ("inference", "reference"),
+        [
+            ("standard", {"cov_type": "unadjusted", "debiased": True}),
+            ("robust", {"cov_type": "robust", "debiased": False}),
+            ("clustered", {"cov_type": "clustered", "debiased": True}),
+        ],
+    )
+    def test_matches_linearmodels(self, data, inference, reference):
+        """Coefficients and standard errors agree for D and for the control."""
+        from linearmodels.iv import IV2SLS
+
+        Y, D, Z, X, clusters = data
+        clustered = inference == "clustered"
+
+        ours = TwoStageLeastSquares(
+            inference=inference, cluster_var=clusters if clustered else None
+        ).fit(Y, D, Z, X)
+        exog = np.column_stack([np.ones(len(Y)), X])
+        theirs = IV2SLS(Y, exog, D, Z).fit(
+            **reference, **({"clusters": clusters} if clustered else {})
+        )
+
+        # linearmodels orders the parameters as constant, control, endogenous
+        np.testing.assert_allclose(ours.coef_, np.asarray(theirs.params)[[2, 1]], rtol=1e-8)
+        np.testing.assert_allclose(ours.se_, np.asarray(theirs.std_errors)[[2, 1]], rtol=1e-8)
+
+    def test_differs_from_the_second_stage_ols(self, data):
+        """The OLS standard errors of the second stage are not those of 2SLS."""
+        import statsmodels.api as sm
+
+        Y, D, Z, X, _ = data
+        ours = TwoStageLeastSquares(inference="standard").fit(Y, D, Z, X)
+
+        D_hat = sm.OLS(D, sm.add_constant(np.column_stack([Z, X]))).fit().fittedvalues
+        second_stage = sm.OLS(Y, sm.add_constant(np.column_stack([D_hat, X]))).fit()
+
+        assert np.isclose(ours.coef_[0], second_stage.params[1], rtol=1e-8)
+        assert not np.isclose(ours.se_[0], second_stage.bse[1], rtol=0.5)

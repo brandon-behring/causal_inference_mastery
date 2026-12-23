@@ -282,7 +282,7 @@ def benchmark_causal_forest(
             outcomes=data["outcome"],
             treatment=data["treatment"],
             covariates=data["covariates"],
-            n_trees=n_trees,
+            n_estimators=n_trees,
         )
 
     return benchmark_method(

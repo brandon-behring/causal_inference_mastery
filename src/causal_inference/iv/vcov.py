@@ -24,7 +24,7 @@ Mathematical Framework:
     where:
     - X: Design matrix [D, controls]
     - P_Z: Projection matrix onto instruments Z
-    - e: Second-stage residuals
+    - e: Structural residuals Y - Xβ̂, with the observed D in X (not its fitted value)
     - g: Cluster index
 """
 
@@ -94,7 +94,7 @@ def compute_robust_vcov(
     P_Z : np.ndarray, shape (n, n)
         Projection matrix onto instruments: P_Z = Z(Z'Z)⁻¹Z'
     residuals : np.ndarray, shape (n,)
-        Second-stage residuals: e = Y - X'β̂
+        Structural residuals: e = Y - Xβ̂, with the observed D in X
 
     Returns
     -------
@@ -147,7 +147,7 @@ def compute_clustered_vcov(
     P_Z : np.ndarray, shape (n, n)
         Projection matrix onto instruments
     residuals : np.ndarray, shape (n,)
-        Second-stage residuals
+        Structural residuals: e = Y - Xβ̂, with the observed D in X
     clusters : np.ndarray, shape (n,)
         Cluster identifiers (e.g., school IDs, firm IDs)
     n : int

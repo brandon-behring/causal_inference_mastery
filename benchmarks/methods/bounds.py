@@ -45,6 +45,7 @@ def benchmark_manski_worst_case(
 
     # Get observed outcomes only (filter NaN)
     import numpy as np
+
     mask = ~np.isnan(data["outcome"])
 
     return benchmark_method(
@@ -54,8 +55,7 @@ def benchmark_manski_worst_case(
         sample_size=mask.sum(),
         outcome=data["outcome"][mask],
         treatment=data["treatment"][mask],
-        y_min=-5.0,
-        y_max=10.0,
+        outcome_support=(-5.0, 10.0),
         n_repetitions=n_repetitions,
         n_warmup=n_warmup,
     )
@@ -93,6 +93,7 @@ def benchmark_manski_mtr(
     data = generate_bounds_data(n=n, seed=seed)
 
     import numpy as np
+
     mask = ~np.isnan(data["outcome"])
 
     return benchmark_method(
@@ -102,8 +103,7 @@ def benchmark_manski_mtr(
         sample_size=mask.sum(),
         outcome=data["outcome"][mask],
         treatment=data["treatment"][mask],
-        y_min=-5.0,
-        y_max=10.0,
+        outcome_support=(-5.0, 10.0),
         n_repetitions=n_repetitions,
         n_warmup=n_warmup,
     )
@@ -147,7 +147,8 @@ def benchmark_lee_bounds(
         sample_size=n,
         outcome=data["outcome"],
         treatment=data["treatment"],
-        selection=data["observed"],
+        observed=data["observed"],
+        random_state=seed,
         n_repetitions=n_repetitions,
         n_warmup=n_warmup,
     )
@@ -196,7 +197,8 @@ def benchmark_lee_bounds_tightened(
         sample_size=n,
         outcome=data["outcome"],
         treatment=data["treatment"],
-        selection=data["observed"],
+        observed=data["observed"],
+        random_state=seed,
         covariates=covariates,
         n_repetitions=n_repetitions,
         n_warmup=n_warmup,

@@ -149,6 +149,23 @@ struct IVProblem{T<:Real, P<:NamedTuple} <: AbstractIVProblem{T,P}
     end
 end
 
+# Whole numbers become floating-point numbers: the estimators divide and take roots
+function IVProblem(
+    outcomes::Vector{T},
+    treatment::Vector{T},
+    instruments::Matrix{T},
+    covariates::Union{Matrix{T}, Nothing},
+    parameters::P
+) where {T<:Integer, P<:NamedTuple}
+    return IVProblem(
+        float(outcomes),
+        float(treatment),
+        float(instruments),
+        isnothing(covariates) ? nothing : float(covariates),
+        parameters
+    )
+end
+
 """
     IVSolution{T<:Real}
 

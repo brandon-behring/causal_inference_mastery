@@ -31,7 +31,7 @@ using Distributions
 # Import Python implementations for comparison
 py"""
 import sys
-sys.path.insert(0, '/home/brandon_behring/Claude/causal_inference_mastery/src')
+sys.path.insert(0, $(normpath(joinpath(@__DIR__, "..", "..", "..", "src"))))
 from causal_inference.rct.estimators import simple_ate
 from causal_inference.rct.estimators_stratified import stratified_ate
 from causal_inference.rct.estimators_regression import regression_adjusted_ate

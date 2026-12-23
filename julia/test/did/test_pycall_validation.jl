@@ -12,7 +12,7 @@ using Random
 import Base: pushfirst!
 
 # Add Python project root to sys.path
-pushfirst!(PyVector(pyimport("sys")."path"), "/home/brandon_behring/Claude/causal_inference_mastery")
+pushfirst!(PyVector(pyimport("sys")."path"), normpath(joinpath(@__DIR__, "..", "..", "..")))
 
 # Import Python DiD modules
 const did_py = pyimport("src.causal_inference.did.did_estimator")

@@ -8,22 +8,26 @@ identifies a UNIQUE causal DAG by exploiting non-Gaussianity of noise terms.
 Key insight: If X = B*X + E where E has non-Gaussian independent components,
 then the causal structure is uniquely identifiable via ICA.
 
+Both functions find a causal order first. Then they regress each variable on those
+before it. Neither step depends on the units of the variables.
+
 References
 ----------
 - Shimizu et al. (2006). A linear non-Gaussian acyclic model for causal discovery.
 - Shimizu et al. (2011). DirectLiNGAM: A direct method for learning a linear
   non-Gaussian structural equation model.
+- Hyvärinen and Smith (2013). Pairwise likelihood ratios for estimation of
+  non-Gaussian structural equation models.
 
 Functions
 ---------
 ica_lingam : ICA-based LiNGAM
-direct_lingam : DirectLiNGAM (faster, no ICA iteration)
-var_lingam : VAR-LiNGAM for time series
+direct_lingam : DirectLiNGAM (no ICA iteration)
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import warnings
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -43,8 +47,8 @@ def ica_lingam(
 
     Identifies unique causal DAG from observational data by:
     1. Performing ICA to estimate unmixing matrix W
-    2. Finding permutation P to make W lower triangular
-    3. Extracting causal ordering and effect matrix B
+    2. Reading a causal order from the zeros of W
+    3. Regressing each variable on those before it
 
     Assumptions:
     - Linear relationships: X_j = sum_i B[i,j] * X_i + E_j
@@ -56,11 +60,10 @@ def ica_lingam(
     ----------
     data : np.ndarray
         Data matrix of shape (n_samples, n_variables).
-        Should be centered (mean 0).
     seed : int, optional
         Random seed for ICA initialization.
     max_iter : int
-        Maximum ICA iterations.
+        Maximum ICA iterations. A warning says if they were not enough.
     tol : float
         Convergence tolerance.
     verbose : bool
@@ -71,9 +74,15 @@ def ica_lingam(
     LiNGAMResult
         Result containing unique DAG, causal order, and adjacency matrix.
 
+    Raises
+    ------
+    ValueError
+        If a value is missing or infinite, a variable is constant, or a variable
+        is a linear combination of the others.
+
     Example
     -------
-    >>> from .utils import generate_random_dag, generate_dag_data
+    >>> from causal_inference.discovery import generate_dag_data, generate_random_dag
     >>> dag = generate_random_dag(5, edge_prob=0.3, seed=42)
     >>> data, B_true = generate_dag_data(dag, n_samples=1000,
     ...                                   noise_type="laplace", seed=42)
@@ -87,211 +96,135 @@ def ica_lingam(
     - Sample size (needs sufficient data for ICA)
     - Weak edges (small coefficients may not be detected)
     - Near-Gaussian distributions
+    - Skewed noise with the kurtosis of a Gaussian, because this ICA does not use
+      skewness. With 0/1 noise that is 1 in 20% of the cases, five variables, an edge
+      between 40% of the pairs and effects of 0.5 to 1.5, the order was right in 21% of
+      samples of 1,000, and that of `direct_lingam` in more than 99%.
+    - Variables that their causes determine almost completely. In a chain of three
+      variables with 1,000 observations and noise of the same size in every equation, the
+      order was right in 98 to 100% of samples with effects of 5, in 73 to 96% with
+      effects of 10 and in 29 to 48% with effects of 30, depending on the distribution of
+      the noise.
 
-    For faster execution, consider DirectLiNGAM.
+    There is no warning in the last two cases.
     """
     rng = np.random.default_rng(seed)
-    n_samples, n_vars = data.shape
+    Z, scale = _standardize(data)
 
     if verbose:
         print("=" * 60)
         print("ICA-LiNGAM")
         print("=" * 60)
-        print(f"Data shape: {data.shape}")
+        print(f"Data shape: {Z.shape}")
 
-    # Step 1: Center and whiten data
-    data_centered = data - data.mean(axis=0)
-    X_whitened, whitening_matrix = _whiten(data_centered)
-
-    if verbose:
-        print("Data whitened.")
-
-    # Step 2: Perform ICA using FastICA
-    W_ica = _fastica(X_whitened, rng, max_iter, tol, verbose)
-
-    # Full unmixing matrix: W = W_ica @ whitening_matrix
-    W = W_ica @ whitening_matrix
-
-    if verbose:
-        print("ICA completed.")
-
-    # Step 3: Find permutation to make W^-1 lower triangular
-    # A = W^-1 gives mixing matrix X = A @ S
-    # We need B = I - P @ W^-1 @ P^T to be lower triangular
-    A = linalg.inv(W)
-
-    causal_order, P = _find_causal_order(A, verbose)
+    X_whitened, whitening_matrix = _whiten(Z)
+    W = _fastica(X_whitened, rng, max_iter, tol) @ whitening_matrix
+    causal_order = _find_causal_order(W)
+    B = _estimate_effects(Z, scale, causal_order)
 
     if verbose:
         print(f"Causal order: {causal_order}")
-
-    # Step 4: Extract adjacency matrix B
-    # B = I - P @ W^-1 @ P^T with lower triangular structure
-    A_permuted = P @ A @ P.T
-    B = np.eye(n_vars) - linalg.inv(A_permuted)
-
-    # Make strictly lower triangular (zero diagonal)
-    B = np.tril(B, k=-1)
-
-    # Permute back to original variable ordering
-    P_inv = P.T
-    B_original = P_inv @ B @ P_inv.T
-
-    # Step 5: Prune small edges
-    B_pruned = _prune_edges(B_original, data, verbose)
-
-    # Step 6: Build DAG
-    dag = _matrix_to_dag(B_pruned, causal_order)
+        print(f"Edges detected: {np.sum(B != 0)}")
 
     return LiNGAMResult(
-        dag=dag,
+        dag=_matrix_to_dag(B),
         causal_order=causal_order,
-        adjacency_matrix=B_pruned,
+        adjacency_matrix=B,
     )
 
 
+def _standardize(data: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Check the data. Return them with mean 0 and standard deviation 1, and the deviations."""
+    data = np.asarray(data, dtype=float)
+    if data.ndim != 2:
+        raise ValueError(f"data must be 2D, got {data.ndim}D")
+    if not np.isfinite(data).all():
+        raise ValueError("data contains missing or infinite values")
+    constant = np.flatnonzero(np.ptp(data, axis=0) == 0)
+    if constant.size:
+        raise ValueError(f"variables {constant.tolist()} are constant")
+    centered = data - data.mean(axis=0)
+    centered = centered - centered.mean(axis=0)  # a large mean leaves a rounding error
+    scale = centered.std(axis=0)
+    Z = centered / scale
+    if np.linalg.matrix_rank(Z) < Z.shape[1]:
+        raise ValueError(
+            "a variable is a linear combination of the others, or there are too few samples"
+        )
+    return Z, scale
+
+
 def _whiten(X: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-    """Whiten data to have identity covariance."""
-    cov = np.cov(X.T)
-    eigenvalues, eigenvectors = linalg.eigh(cov)
+    """Whiten centered data to have identity covariance.
 
-    # Handle numerical issues
-    eigenvalues = np.maximum(eigenvalues, 1e-10)
-
-    # Whitening transformation
-    D_inv_sqrt = np.diag(1.0 / np.sqrt(eigenvalues))
-    whitening_matrix = D_inv_sqrt @ eigenvectors.T
-
-    X_whitened = X @ whitening_matrix.T
-
-    return X_whitened, whitening_matrix
+    Uses the symmetric inverse root of the covariance. Unlike one made of eigenvectors
+    alone, it does not change when rounding flips the sign of an eigenvector. It is made
+    from the data, because their covariance loses digits if variables are nearly collinear.
+    """
+    U, singular_values, Vt = linalg.svd(X, full_matrices=False)
+    root_n = np.sqrt(len(X))
+    return root_n * U @ Vt, root_n * (Vt.T / singular_values) @ Vt
 
 
 def _fastica(
-    X: np.ndarray,
-    rng: np.random.Generator,
-    max_iter: int = 1000,
-    tol: float = 1e-6,
-    verbose: bool = False,
+    X: np.ndarray, rng: np.random.Generator, max_iter: int = 1000, tol: float = 1e-6
 ) -> np.ndarray:
-    """FastICA algorithm for independent component analysis.
+    """FastICA with log-cosh non-linearity, for all components at the same time."""
 
-    Uses deflation approach with log-cosh non-linearity.
-    """
+    def nearest_orthogonal(M: np.ndarray) -> np.ndarray:
+        U, _, Vt = linalg.svd(M)
+        return U @ Vt
+
     n_samples, n_components = X.shape
-    W = np.zeros((n_components, n_components))
+    W = nearest_orthogonal(rng.standard_normal((n_components, n_components)))
 
-    for p in range(n_components):
-        # Initialize weight vector
-        w = rng.standard_normal(n_components)
-        w = w / linalg.norm(w)
+    for _ in range(max_iter):
+        W_old = W
+        # Newton iteration with G(u) = log(cosh(u)), g(u) = tanh(u)
+        g = np.tanh(X @ W.T)
+        W = nearest_orthogonal(g.T @ X / n_samples - (1 - g**2).mean(axis=0)[:, None] * W)
+        # Converged when every component keeps its direction, up to sign
+        if np.all(np.abs(np.sum(W * W_old, axis=1)) > 1 - tol):
+            return W
 
-        for iteration in range(max_iter):
-            w_old = w.copy()
-
-            # Newton iteration with G(u) = log(cosh(u)), g(u) = tanh(u)
-            wx = X @ w
-            g_wx = np.tanh(wx)
-            g_prime_wx = 1 - g_wx**2
-
-            w = (X.T @ g_wx) / n_samples - g_prime_wx.mean() * w
-
-            # Decorrelate from previous components
-            w = w - W[:p, :].T @ (W[:p, :] @ w)
-
-            # Normalize
-            w = w / linalg.norm(w)
-
-            # Check convergence
-            if np.abs(np.abs(np.dot(w, w_old)) - 1) < tol:
-                break
-
-        W[p, :] = w
-
+    warnings.warn(
+        f"ICA did not converge in {max_iter} iterations. The causal order is not reliable; "
+        "the noise may be close to Gaussian.",
+        stacklevel=3,
+    )
     return W
 
 
-def _find_causal_order(A: np.ndarray, verbose: bool = False) -> Tuple[List[int], np.ndarray]:
-    """Find causal ordering from mixing matrix A.
+def _find_causal_order(W: np.ndarray) -> List[int]:
+    """Read a causal order from the unmixing matrix W, last variable first.
 
-    Uses row-based approach: rows with smallest magnitude indicate
-    root causes (no parents).
+    Row k of W writes one noise term as a combination of the variables. The last
+    variable of a causal order is a cause of nothing, so it enters only the equation of
+    its own noise: its column of W has a single non-zero entry. Take the column that is
+    closest to this, remove its direction from the other columns, and repeat. The other
+    columns are then those of an unmixing matrix for the other variables. Dropping a row
+    instead would leave the estimation error of that row, which is large if effects are.
 
-    Returns causal order and permutation matrix P.
+    Directions of columns do not depend on units. The rule of Shimizu et al. (2006)
+    compares entries of W directly. It gives an order too when W is exact, but with an
+    estimated W its result changes with the units of the variables.
     """
-    n = A.shape[0]
-    remaining = set(range(n))
-    causal_order = []
-
-    A_work = A.copy()
-
-    for _ in range(n):
-        # Find row with minimum L1 norm (most independent component)
-        row_norms = []
-        for i in remaining:
-            # Normalize by diagonal to get relative parent influence
-            row = A_work[i, :].copy()
-            if abs(A_work[i, i]) > 1e-10:
-                row = row / abs(A_work[i, i])
-            row[i] = 0  # Ignore self
-            row_norms.append((i, np.sum(np.abs(row))))
-
-        # Select variable with smallest normalized influence
-        row_norms.sort(key=lambda x: x[1])
-        next_var = row_norms[0][0]
-
-        causal_order.append(next_var)
-        remaining.remove(next_var)
-
-        # Update working matrix (remove effect of this variable)
-        if remaining:
-            for i in remaining:
-                A_work[i, :] -= (
-                    A_work[i, next_var] / A_work[next_var, next_var] * A_work[next_var, :]
-                )
-
-    # Build permutation matrix
-    P = np.zeros((n, n))
-    for new_idx, old_idx in enumerate(causal_order):
-        P[new_idx, old_idx] = 1
-
-    return causal_order, P
+    remaining = list(range(len(W)))
+    causal_order: List[int] = []
+    while remaining:
+        directions = W[:, remaining] / np.linalg.norm(W[:, remaining], axis=0)
+        position = int(np.argmax(np.max(directions**2, axis=0)))
+        causal_order.insert(0, remaining.pop(position))
+        last = directions[:, position]
+        W = W - np.outer(last, last @ W)
+    return causal_order
 
 
-def _prune_edges(B: np.ndarray, data: np.ndarray, verbose: bool = False) -> np.ndarray:
-    """Prune small edges using adaptive threshold.
-
-    Uses resampling-based threshold selection.
-    """
-    n_vars = B.shape[0]
-    threshold = 0.1  # Default threshold
-
-    # Adaptive threshold based on data scale
-    std_scale = np.std(data, axis=0).mean()
-    if std_scale > 0:
-        threshold = 0.05 * std_scale
-
-    B_pruned = B.copy()
-    B_pruned[np.abs(B_pruned) < threshold] = 0
-
-    if verbose:
-        n_edges = np.sum(B_pruned != 0)
-        print(f"Pruned to {n_edges} edges (threshold={threshold:.4f})")
-
-    return B_pruned
-
-
-def _matrix_to_dag(B: np.ndarray, causal_order: List[int]) -> DAG:
+def _matrix_to_dag(B: np.ndarray) -> DAG:
     """Convert adjacency matrix to DAG structure."""
-    n_vars = B.shape[0]
-    dag = DAG(n_nodes=n_vars)
-
-    for i in range(n_vars):
-        for j in range(n_vars):
-            if abs(B[i, j]) > 1e-10:
-                # B[i,j] != 0 means i -> j
-                dag.add_edge(i, j)
-
+    dag = DAG(n_nodes=len(B))
+    for i, j in np.argwhere(B != 0):
+        dag.add_edge(int(i), int(j))  # B[i,j] != 0 means i -> j
     return dag
 
 
@@ -302,20 +235,21 @@ def direct_lingam(
 ) -> LiNGAMResult:
     """DirectLiNGAM: Direct method without ICA iteration.
 
-    Faster than ICA-LiNGAM, determines causal order by iteratively
-    finding exogenous variables (no parents).
+    Determines causal order by iteratively finding exogenous variables (no parents).
 
     Algorithm:
-    1. Find most exogenous variable (regress on all others, test residuals)
-    2. Remove its effect from all variables
-    3. Repeat until all variables ordered
+    1. Compare the two directions of every pair of variables by their likelihoods
+    2. Select the variable with the least evidence that another one causes it
+    3. Remove its effect from all variables
+    4. Repeat until all variables ordered
 
     Parameters
     ----------
     data : np.ndarray
         Data matrix of shape (n_samples, n_variables).
     seed : int, optional
-        Random seed (for ties).
+        Not used: the method draws no random numbers. It is here so that both
+        LiNGAM functions take it.
     verbose : bool
         Print progress.
 
@@ -324,6 +258,12 @@ def direct_lingam(
     LiNGAMResult
         Result with unique DAG and causal ordering.
 
+    Raises
+    ------
+    ValueError
+        If a value is missing or infinite, a variable is constant, or a variable
+        is a linear combination of the others.
+
     Example
     -------
     >>> result = direct_lingam(data, verbose=True)
@@ -331,144 +271,117 @@ def direct_lingam(
 
     Notes
     -----
-    DirectLiNGAM is generally faster and more stable than ICA-LiNGAM,
-    especially for:
-    - Moderate to large number of variables
-    - Data with weak edges
-    - Near-Gaussian marginals (but non-Gaussian conditionals)
+    The framework is that of Shimizu et al. (2011). The measure of direction and the way
+    to add it up over pairs are those of Hyvärinen and Smith (2013), section 3.2, which
+    need no kernel and no tuning.
+
+    The order can be wrong, without a warning, in these cases:
+    - Causes determine a variable almost completely. In a chain of three variables with
+      1,000 observations and noise of the same size in every equation, the order was right
+      in 99 to 100% of samples with effects of 5, in 83 to 97% with effects of 10 and in
+      45 to 57% with effects of 30, depending on the distribution of the noise.
+    - Two paths cancel, so that a cause and its effect are uncorrelated.
+    - There are many variables and most pairs have an edge. With 12 variables, an edge
+      between 90% of the pairs, effects of 0.5 to 1.5, 1,000 observations and noise of the
+      same size in every equation, the order was right in 78 to 89% of samples; that of
+      `ica_lingam` was right in more than 99%.
     """
-    rng = np.random.default_rng(seed)
-    n_samples, n_vars = data.shape
+    Z, scale = _standardize(data)
+    n_samples, n_vars = Z.shape
 
     if verbose:
         print("=" * 60)
         print("DirectLiNGAM")
         print("=" * 60)
-        print(f"Data shape: {data.shape}")
+        print(f"Data shape: {Z.shape}")
 
-    # Center data
-    X = data - data.mean(axis=0)
-
-    # Track remaining variables and residuals
+    # Track remaining variables and what the ordered ones do not explain of them
     remaining = list(range(n_vars))
-    causal_order = []
-    residuals = X.copy()
+    causal_order: List[int] = []
+    residuals = Z
 
-    # Iteratively find causal order
     while remaining:
-        # Find most exogenous variable among remaining
-        exog_scores = []
+        # ratio[a, b] > 0: a causes b is more likely than b causes a
+        ratio = np.zeros((len(remaining), len(remaining)))
+        for a in range(len(remaining)):
+            for b in range(a):
+                ratio[a, b] = _likelihood_ratio(residuals[:, a], residuals[:, b])
+                ratio[b, a] = -ratio[a, b]
 
-        for i in remaining:
-            # Regress variable i on all other remaining variables
-            other_vars = [j for j in remaining if j != i]
-
-            if len(other_vars) == 0:
-                # Last variable
-                exog_scores.append((i, 0.0))
-                continue
-
-            # Get residual of i regressed on others
-            X_others = residuals[:, other_vars]
-            y_i = residuals[:, i]
-
-            # OLS regression
-            X_design = np.column_stack([np.ones(n_samples), X_others])
-            try:
-                coeffs, _, _, _ = np.linalg.lstsq(X_design, y_i, rcond=None)
-                resid_i = y_i - X_design @ coeffs
-            except np.linalg.LinAlgError:
-                resid_i = y_i
-
-            # Compute independence score for each other variable
-            # Using kernel-based mutual information proxy
-            total_dependence = 0.0
-            for j in other_vars:
-                # Correlation of residual with other variable
-                r_j = residuals[:, j]
-                corr = np.corrcoef(resid_i, r_j)[0, 1]
-                total_dependence += abs(corr)
-
-            exog_scores.append((i, total_dependence))
-
-        # Select variable with minimum dependence (most exogenous)
-        exog_scores.sort(key=lambda x: x[1])
-        next_var = exog_scores[0][0]
-
-        causal_order.append(next_var)
-        remaining.remove(next_var)
+        # A variable without parents among the remaining ones has no negative ratio
+        scores = np.sum(np.minimum(ratio, 0) ** 2, axis=1)
+        position = int(np.argmin(scores))
+        causal_order.append(remaining.pop(position))
 
         if verbose:
             print(
-                f"  Step {len(causal_order)}: selected variable {next_var} "
-                f"(score={exog_scores[0][1]:.4f})"
+                f"  Step {len(causal_order)}: selected variable {causal_order[-1]} "
+                f"(score={scores[position]:.4g})"
             )
 
-        # Remove effect of next_var from all remaining variables
-        if remaining:
-            x_next = residuals[:, next_var]
-            for j in remaining:
-                y_j = residuals[:, j]
-                # Regress j on next_var
-                coef = np.cov(y_j, x_next)[0, 1] / (np.var(x_next) + 1e-10)
-                residuals[:, j] = y_j - coef * x_next
+        # Remove its effect from all remaining variables
+        x_next = residuals[:, position]
+        others = np.delete(residuals, position, axis=1)
+        residuals = others - np.outer(x_next, x_next @ others / n_samples)
+        residuals = residuals / residuals.std(axis=0)
 
-    # Estimate adjacency matrix B
-    B = _estimate_adjacency_direct(data, causal_order)
-
-    # Build DAG
-    dag = _matrix_to_dag(B, causal_order)
+    B = _estimate_effects(Z, scale, causal_order)
 
     if verbose:
         print(f"Causal order: {causal_order}")
-        n_edges = np.sum(B != 0)
-        print(f"Edges detected: {n_edges}")
+        print(f"Edges detected: {np.sum(B != 0)}")
         print("=" * 60)
 
     return LiNGAMResult(
-        dag=dag,
+        dag=_matrix_to_dag(B),
         causal_order=causal_order,
         adjacency_matrix=B,
     )
 
 
-def _estimate_adjacency_direct(data: np.ndarray, causal_order: List[int]) -> np.ndarray:
+def _entropy(u: np.ndarray) -> float:
+    """Entropy of a standardized variable, less that of a normal one.
+
+    Hyvärinen and Smith (2013), equation 3.
+    """
+    log_cosh = np.logaddexp(u, -u) - np.log(2)
+    return (
+        -79.047 * (np.mean(log_cosh) - 0.37457) ** 2
+        - 7.4129 * np.mean(u * np.exp(-(u**2) / 2)) ** 2
+    )
+
+
+def _likelihood_ratio(x: np.ndarray, y: np.ndarray) -> float:
+    """Log-likelihood per sample of "x causes y", less that of "y causes x".
+
+    Both variables are standardized. Hyvärinen and Smith (2013), equation 2.
+    """
+    r = np.mean(x * y)
+    x_given_y, y_given_x = x - r * y, y - r * x
+    return (_entropy(y) + _entropy(x_given_y / x_given_y.std())) - (
+        _entropy(x) + _entropy(y_given_x / y_given_x.std())
+    )
+
+
+def _estimate_effects(Z: np.ndarray, scale: np.ndarray, causal_order: List[int]) -> np.ndarray:
     """Estimate adjacency matrix given causal ordering.
 
-    For each variable in order, regress on all prior variables.
-    Non-zero coefficients indicate edges.
+    For each variable in order, regress on all prior variables. Coefficients above two
+    standard errors (~95% significance) indicate edges. The regressions use the
+    standardized data Z; the result is in the units of the data.
     """
-    n_vars = len(causal_order)
+    n_samples, n_vars = Z.shape
     B = np.zeros((n_vars, n_vars))
 
-    X = data - data.mean(axis=0)
-
-    for idx, j in enumerate(causal_order):
-        if idx == 0:
-            continue  # First variable has no parents
-
-        # Potential parents are earlier in causal order
-        potential_parents = causal_order[:idx]
-
-        # Regress j on potential parents
-        X_parents = X[:, potential_parents]
-        y_j = X[:, j]
-
-        try:
-            coeffs, _, _, _ = np.linalg.lstsq(X_parents, y_j, rcond=None)
-
-            # Significance test for each coefficient
-            residuals = y_j - X_parents @ coeffs
-            mse = np.var(residuals)
-            XtX_inv = np.linalg.pinv(X_parents.T @ X_parents)
-            se = np.sqrt(np.diag(XtX_inv) * mse)
-
-            for k, parent in enumerate(potential_parents):
-                if abs(coeffs[k]) > 2 * se[k]:  # ~95% significance
-                    B[parent, j] = coeffs[k]
-
-        except np.linalg.LinAlgError:
-            pass
+    for k in range(1, n_vars):
+        j, parents = causal_order[k], causal_order[:k]
+        pseudo_inverse = np.linalg.pinv(Z[:, parents])
+        coeffs = pseudo_inverse @ Z[:, j]
+        residuals = Z[:, j] - Z[:, parents] @ coeffs
+        mse = residuals @ residuals / (n_samples - k - 1)
+        se = np.sqrt(mse) * np.linalg.norm(pseudo_inverse, axis=1)
+        significant = np.abs(coeffs) > 2 * se
+        B[parents, j] = np.where(significant, coeffs * scale[j] / scale[parents], 0)
 
     return B
 
@@ -502,7 +415,9 @@ def bootstrap_lingam(
     result : LiNGAMResult
         Result from full data.
     edge_frequencies : np.ndarray
-        Matrix of edge detection frequencies (0 to 1).
+        Matrix of edge detection frequencies (0 to 1). Bootstrap samples in which a
+        variable is constant, or a linear combination of the others, do not count; a
+        warning says how many there were.
 
     Example
     -------
@@ -523,23 +438,36 @@ def bootstrap_lingam(
 
     # Bootstrap
     edge_counts = np.zeros((n_vars, n_vars))
+    n_skipped = 0
 
     for b in range(n_bootstrap):
         # Bootstrap sample
         indices = rng.choice(n_samples, size=n_samples, replace=True)
         data_boot = data[indices]
 
-        # Run LiNGAM
-        boot_result = lingam_func(data_boot, seed=seed if seed is None else seed + b)
+        # Run LiNGAM. The full data passed its checks, so an error is about this sample
+        try:
+            boot_result = lingam_func(data_boot, seed=seed if seed is None else seed + b)
+        except ValueError:
+            n_skipped += 1
+            continue
 
         # Count edges
         B_boot = boot_result.adjacency_matrix
-        edge_counts += (np.abs(B_boot) > 1e-10).astype(float)
+        edge_counts += B_boot != 0
 
         if verbose and (b + 1) % 20 == 0:
             print(f"Bootstrap {b + 1}/{n_bootstrap}")
 
-    edge_frequencies = edge_counts / n_bootstrap
+    if n_skipped == n_bootstrap:
+        raise ValueError("no bootstrap sample could be used")
+    if n_skipped:
+        warnings.warn(
+            f"{n_skipped} of {n_bootstrap} bootstrap samples were skipped: in them, a variable "
+            "is constant or a linear combination of the others.",
+            stacklevel=2,
+        )
+    edge_frequencies = edge_counts / (n_bootstrap - n_skipped)
 
     return full_result, edge_frequencies
 

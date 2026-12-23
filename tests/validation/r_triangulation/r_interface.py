@@ -2400,25 +2400,6 @@ def r_scm_synth(
 # =============================================================================
 
 
-def check_grf_installed() -> bool:
-    """Check if the R `grf` package (Athey-Wager Causal Forests) is installed.
-
-    Returns
-    -------
-    bool
-        True if grf can be loaded in R, False otherwise.
-    """
-    if not check_r_available():
-        return False
-    try:
-        import rpy2.robjects as ro
-
-        ro.r("suppressPackageStartupMessages(library(grf))")
-        return True
-    except Exception:
-        return False
-
-
 def r_causal_forest_grf(
     outcome: np.ndarray,
     treatment: np.ndarray,

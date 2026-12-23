@@ -1,11 +1,11 @@
 # Methodological Concerns Tracking
 
 **Created**: 2025-11-21
-**Last Updated**: 2026-01-01 (Session 168)
+**Last Updated**: 2026-12-21
 **Purpose**: Track all methodological concerns across causal inference implementations
 
 **Status**: 21/22 concerns FULLY RESOLVED. CONCERN-22 (McCrary) is FUNCTIONALLY RESOLVED
-(correct Type I error rates achieved via empirical calibration, not theoretical derivation).
+(calibrated by simulation, not derived from theory; its measured error rates are listed there).
 
 ---
 
@@ -236,15 +236,20 @@ This document tracks methodological concerns that must be addressed to ensure ri
 
 **Implementation**:
 - File: `src/causal_inference/iv/diagnostics.py`
-- Function: `anderson_rubin_ci()` - Robust CI computation
-- Inverts Anderson-Rubin test statistic
-- Returns robust CI (may be infinite with very weak instruments)
+- Function: `anderson_rubin_test()` - returns the statistic, its p-value and the confidence interval
+- Inverts the Anderson-Rubin F test exactly, with the intercept and the controls removed
+- Returns robust CI (`(-inf, inf)` with very weak instruments)
 - Julia: `julia/src/iv/weak_iv_robust.jl` - Full AR + CLR implementation
 
 **Validation**:
-- ✅ Monte Carlo tests with weak instruments
-- ✅ AR CIs maintain coverage even with F < 10
-- ✅ Julia cross-validation
+- ✅ The statistic equals the F test of `statsmodels` (`tests/test_iv/test_reference_values.py`)
+- ✅ Coverage of the 95% interval, 2,000 samples of 500 each: 94.8% to 96.5%, with 1, 3 and 10
+  instruments at a first-stage F of about 10, and with 3 instruments at about 100
+- ✅ Julia's CLR test rejects a true hypothesis in 4.7% to 5.8% of samples of 50 to 200
+  observations and in up to 8% with 20 observations and 10 instruments (10,000 samples each, 1 to
+  10 instruments with first-stage coefficients of 0 or 0.3)
+- Until December 2026 the intercept was not removed, and Julia's CLR p-value was wrong with two or
+  more instruments (BUG-15 and BUG-19 in `KNOWN_BUGS.md`)
 
 **References**:
 - Anderson & Rubin (1949): "Estimation of the parameters of a single equation"
@@ -285,7 +290,7 @@ This document tracks methodological concerns that must be addressed to ensure ri
 
 ### CONCERN-22: McCrary Density Test for Manipulation
 **Phase**: Phase 5 (RDD)
-**Status**: ⚠️ FUNCTIONALLY RESOLVED (Sessions 57 + 70 + 168)
+**Status**: ⚠️ FUNCTIONALLY RESOLVED (Sessions 57 + 70 + 168, corrected December 2026)
 **Priority**: CRITICAL
 **Resolution Type**: Empirical calibration (not theoretical derivation)
 
@@ -301,39 +306,66 @@ Original implementations had severe Type I error inflation (~80% rejection rate 
 
 **⚠️ IMPORTANT CAVEAT**:
 The correction factors were found via Monte Carlo binary search, NOT derived from
-CJM (2020) asymptotic theory. The implementation achieves correct Type I error
-rates in tested scenarios but may not generalize to:
-- Different sample sizes (n < 500 or n > 10000)
-- Non-uniform underlying densities
-- Non-standard bandwidth/bin configurations
+CJM (2020) asymptotic theory. Without manipulation, a test at the 5% level rejects 0 to 14%
+(Python) and 0 to 28% (Julia) of samples with uniform, normal and exponential data, depending on
+the cutoff and on n. With a long tail it rejects far too often (tables below). With bandwidths
+other than the automatic one the level is not controlled: bandwidths from 0.1 to 20 gave 0 to 34%
+(Python) and 0 to 74% (Julia), for uniform and normal data with the cutoff at 0 and exponential
+data with the cutoff at 0.7, with 1,000 and 4,000 observations.
 
 **For high-stakes research**: Validate against R's `rddensity` package (Cattaneo et al.)
 
 **Implementation**:
-- Python: `src/causal_inference/rdd/mccrary.py:214`
-  - Function: `mccrary_density_test()` with empirical correction factor (15×)
-  - Type I error: **~6.4%** ✅ (Session 70 fix - was 22%, target <8%)
-  - Warning: Prominent docstring warning about empirical nature (lines 287-306)
-- Julia: `julia/src/rdd/mccrary.jl` (Session 57)
-  - `McCraryProblem`, `McCrarySolution` with SciML pattern
-  - Correction factor: 36 (different from Python due to implementation details)
-  - Type I error: **~4%** ✅ (target met)
+- Python: `src/causal_inference/rdd/mccrary.py`, `mccrary_density_test()`
+- Julia: `julia/src/rdd/mccrary.jl`, `McCraryProblem` and `McCrarySolution`
 
-**Variance Formula**:
+**Variance Formula** (f is the density at the cutoff, the mean of both sides):
 ```
-Var(θ) = correction_factor × C_K × (1/(n_L×h_L) + 1/(n_R×h_R))
+Var(θ) = correction_factor × C_K × (1/h_L + 1/h_R) / (n × f)
 ```
 where:
-- Julia: correction_factor = 36 (empirically calibrated)
-- Python: correction_factor = 15 (recalibrated Session 158)
+- Julia: correction_factor = 7.2, with a bandwidth for each side
+- Python: correction_factor = 30, with one bandwidth, cut on a side whose data end before it
 - C_K ≈ 0.87 (triangular kernel)
 
-**Validation**:
-- ✅ 65 Julia McCrary tests passing
-- ✅ 18 Python↔Julia parity tests passing
-- ✅ Monte Carlo Type I error: **Julia 4%, Python 6.4%** (both targets met ✅)
-- ✅ Monte Carlo power: >40% with 15% bunching
-- ✅ xfail markers removed from Monte Carlo tests
+Until December 2026 the formula had no f, so the p-value depended on the unit of the running
+variable (BUG-16 in `KNOWN_BUGS.md`). The rates reported before that held only for data of one
+width: with 1,000 uniform observations, Python's old test rejected 6% of samples on [−1, 1] and 41%
+on [−5, 5].
+
+**Share of samples rejected at the 5% level** (Python 4,000 samples per cell, Julia
+1,000; lognormal 10,000 in both):
+
+| Data | n | Python | Julia |
+|------|---|--------|-------|
+| Uniform, any unit, cutoff in the middle | 300 / 1,000 / 4,000 | 7.8 / 2.0 / 0.0% | 7.7 / 2.8 / 0.0% |
+| Uniform, cutoff at three quarters of the range | 300 / 1,000 / 4,000 | 1.4 / 0.6 / 0.2% | 10.6 / 10.0 / 5.8% |
+| Normal(1, 1), cutoff at 0 | 300 / 1,000 / 4,000 | 2.5 / 0.1 / 0.0% | 10.8 / 1.1 / 0.0% |
+| Exponential, cutoff at 1 | 300 / 1,000 / 4,000 | 1.1 / 0.9 / 0.6% | 6.2 / 7.3 / 7.9% |
+| Uniform, 1% of the data below the cutoff | 300 / 1,000 / 4,000 | 0.0 / 0.2 / 0.1% | 0.0 / 2.9 / 0.1% |
+| Lognormal, cutoff at 1 | 300 / 1,000 / 4,000 | 0.8 / 2.9 / 25.8% | 3.8 / 12.1 / 59.9% |
+| Uniform on [−5, 5], 10% of the units placed within 0.5 above the cutoff | 300 / 1,000 / 4,000 | 8.4 / 25.8 / 99.2% | 49.2 / 88.3 / 100% |
+| Uniform on [−5, 5], all units within 0.3 below the cutoff mirrored above it | 300 / 1,000 / 4,000 | 97.1 / 100 / 100% | 42.3 / 84.5 / 99.9% |
+
+The first six rows contain no manipulation, the last two do. In the row with 1% of the data below
+the cutoff, nearly every sample of 300 and 46% of those of 1,000 have fewer than 10 observations
+there. Python then returns p = 1 and Julia raises an error; both count as not rejected here. Which test has more power depends on
+the kind of manipulation: Julia's finds extra mass above the cutoff sooner, Python's finds units
+that moved across it sooner.
+
+**The rate depends on the cutoff.** Smallest and largest share of samples rejected without
+manipulation, with the cutoff at each of the nine deciles and n = 300, 500, 1,000, 2,000, 4,000 and
+20,000 (2,000 samples per cell):
+
+| Data | Python, n ≤ 4,000 | Python, n = 20,000 | Julia, n ≤ 4,000 | Julia, n = 20,000 |
+|------|---|---|---|---|
+| Uniform | 0.0 to 7.8% | 0.0 to 0.3% | 0.0 to 18.6% | 0.0 to 0.8% |
+| Normal | 0.0 to 3.1% | 0.0% | 0.0 to 12.9% | 0.0 to 4.6% |
+| Exponential | 0.0 to 2.4% | 0.0 to 14.4% | 0.0 to 12.7% | 0.8 to 28.0% |
+| Lognormal | 0.0 to 44.9% | 0.6 to 100% | 0.6 to 64.0% | 63.0 to 100% |
+
+The formula used until December 2026 rejected up to 100% of the samples of each density on the same
+grid, in both languages.
 
 **Future Work** (not blocking):
 - Derive correction factor from CJM (2020) asymptotic variance formula

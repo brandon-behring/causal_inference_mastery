@@ -42,35 +42,40 @@ Every estimator starts with known-answer tests before implementation.
 
 ### 2. Consistent Interface
 
-All estimators follow the pattern:
+Most methods are functions that take NumPy arrays and return a dictionary:
 
 ```python
-estimator = Estimator(**config)
-result = estimator.fit(data, outcome="y", treatment="t", **kwargs)
-# result.ate, result.se, result.p_value, result.ci_lower, result.ci_upper
+result = did_2x2(y, treated, post, unit)
+# result["estimate"], result["se"], result["p_value"], result["ci_lower"], result["ci_upper"]
+```
+
+The IV and RDD estimators are classes:
+
+```python
+iv = TwoStageLeastSquares().fit(y, d, z)
+# iv.coef_, iv.se_, iv.p_values_, iv.ci_
 ```
 
 ### 3. No Silent Failures
 
-Invalid inputs raise explicit `ValueError` or `TypeError` with diagnostic information. No NaN propagation.
+Invalid inputs raise explicit `ValueError` or `TypeError` with diagnostic information. A quantity that does not exist, such as a bound of an empty confidence set, is returned as NaN.
 
 ### 4. Pure Functions Where Possible
 
-Estimators are stateless — configuration at init, computation at `fit()`, results returned as frozen dataclasses.
+The functions keep no state. The classes take their configuration at init, compute in `fit()` and store the results in attributes whose names end in `_`.
 
 ### 5. Cross-Language Parity
 
-Python and Julia implementations are validated to agree within $10^{-10}$, ensuring the math is correct independent of implementation language.
+Python and Julia implementations are compared on the same data. {doc}`validation` gives the tolerances and the present state.
 
 ## Scale
 
 | Metric | Value |
 |--------|-------|
-| Python LOC | 54,727 |
-| Julia LOC | 43,699 |
-| Total LOC | 98,426 |
-| Method families | 26 |
-| Python test functions | 3,854 |
-| Julia assertions | 5,121 |
-| Test coverage | 90%+ |
-| Known bugs | 0 |
+| Python LOC | 54,333 |
+| Julia LOC | 43,566 |
+| Total LOC | 97,899 |
+| Method families | 25 |
+| Python test functions | 4,223 |
+| Julia assertions | 5,225 |
+| Test coverage | 84%+ |

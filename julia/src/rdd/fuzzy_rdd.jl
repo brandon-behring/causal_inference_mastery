@@ -266,7 +266,7 @@ Run weighted Two-Stage Least Squares.
 - `estimate`: 2SLS estimate of treatment effect (LATE)
 - `se`: Robust standard error
 - `fstat`: First-stage F-statistic
-- `residuals`: Second-stage residuals
+- `residuals`: Structural residuals, with the observed D
 
 # Algorithm
 
@@ -317,8 +317,9 @@ function _weighted_2sls(
     XWX_fs_inv = inv(XWX_fs)
     ε_fs_sq = ε_fs .^ 2
 
-    # Robust variance (White/sandwich)
-    Ω_fs = Diagonal(weights .* ε_fs_sq)
+    # Robust variance (White/sandwich). The weights are squared, because W appears twice in the
+    # meat: X'W diag(ε²) W X
+    Ω_fs = Diagonal(weights .^ 2 .* ε_fs_sq)
     V_fs = XWX_fs_inv * (X_fs' * Ω_fs * X_fs) * XWX_fs_inv
 
     se_z = sqrt(V_fs[2, 2])
@@ -341,7 +342,7 @@ function _weighted_2sls(
     # 2SLS estimate (coefficient on D̂)
     estimate = β_ss[2]
 
-    # Second-stage residuals (computed with actual D, not D̂!)
+    # Structural residuals (computed with actual D, not D̂!)
     X_actual = hcat(ones(T, n), d, controls)
     y_fitted = X_actual * β_ss
     residuals = y - y_fitted
@@ -349,16 +350,9 @@ function _weighted_2sls(
     # =========================================================================
     # Robust Standard Errors (accounting for 2SLS)
     # =========================================================================
-    # Use correct 2SLS variance formula
-    # For correct inference, we need to use the projection matrix
-
-    # Simplified robust SE: Use second-stage residuals with D̂ design matrix
+    # Sandwich with the D̂ design matrix and the structural residuals
     XWX_ss_inv = inv(XWX_ss)
-    ε_ss = y - X_ss * β_ss  # Residuals from second stage
-    ε_ss_sq = ε_ss .^ 2
-
-    # Robust variance (White/sandwich)
-    Ω_ss = Diagonal(weights .* ε_ss_sq)
+    Ω_ss = Diagonal(weights .^ 2 .* residuals .^ 2)
     V_ss = XWX_ss_inv * (X_ss' * Ω_ss * X_ss) * XWX_ss_inv
 
     se = sqrt(V_ss[2, 2])

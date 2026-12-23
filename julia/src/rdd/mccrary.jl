@@ -14,9 +14,9 @@ Solution: CJM (2020) proper asymptotic variance:
     Var(f̂(c)) ≈ C_K * f(c) / (n * h)
 
 For log-density difference θ = log(f_R / f_L):
-    SE(θ) = sqrt(C_K * (1/(n_L*h_L) + 1/(n_R*h_R)))
+    SE(θ) = sqrt(7.2 * C_K / (n*f) * (1/h_L + 1/h_R)),  f = (f_L + f_R) / 2
 
-where C_K ≈ 0.87 for triangular kernel.
+where C_K ≈ 0.87 for triangular kernel, and 7.2 is a calibrated correction for the histogram.
 
 References
 ----------
@@ -51,9 +51,8 @@ density discontinuities.
 - `parameters::P`: Must include `alpha` for significance level
 
 # Constructor Validation
-- x must have > 20 observations
+- x must have at least 20 observations, all finite, and at least 10 on each side of the cutoff
 - cutoff must be within range of x
-- Must have observations on both sides of cutoff
 - alpha must be in (0, 1)
 
 # Example
@@ -114,8 +113,8 @@ struct McCraryProblem{T<:Real,P<:NamedTuple}
         end
 
         # Validate bandwidth if provided
-        if !isnothing(bandwidth) && bandwidth <= 0
-            throw(ArgumentError("bandwidth must be positive (got $bandwidth)"))
+        if !isnothing(bandwidth) && !(0 < bandwidth < Inf)
+            throw(ArgumentError("bandwidth must be positive and finite (got $bandwidth)"))
         end
 
         # Check for NaN/Inf
@@ -125,6 +124,17 @@ struct McCraryProblem{T<:Real,P<:NamedTuple}
 
         new{T,P}(x, cutoff, bandwidth, parameters)
     end
+end
+
+# Whole numbers become floating-point numbers: the test divides and takes logarithms
+function McCraryProblem(
+    x::AbstractVector{T},
+    cutoff::T,
+    bandwidth::Union{Nothing,T},
+    parameters::P
+) where {T<:Integer,P<:NamedTuple}
+    h = isnothing(bandwidth) ? nothing : float(bandwidth)
+    return McCraryProblem(float(x), float(cutoff), h, parameters)
 end
 
 
@@ -184,8 +194,8 @@ Uses local polynomial density estimation at the cutoff and tests for
 a discontinuity in the density function.
 
 # Key Innovation (Session 57)
-Uses CJM (2020) asymptotic variance formula instead of naive binomial:
-    SE(θ) = sqrt(C_K * (1/(n_L*h_L) + 1/(n_R*h_R)))
+Uses CJM (2020) asymptotic variance formula instead of naive binomial, with a calibrated factor:
+    SE(θ) = sqrt(7.2 * C_K / (n*f) * (1/h_L + 1/h_R)),  f = (f_L + f_R) / 2
 
 This fixes the inflated Type I error from the naive formula.
 
@@ -270,8 +280,8 @@ function rot_bandwidth(x::AbstractVector{T}) where {T<:Real}
     # Use minimum to be robust to outliers
     scale = min(σ, iqr_scaled)
 
-    # Handle degenerate case
-    if scale < 1e-10
+    # The middle half of the observations have one value
+    if scale == 0
         scale = σ
     end
 
@@ -308,12 +318,9 @@ function estimate_density_at_boundary(
     bin_width_left = range_left / n_bins
     bin_width_right = range_right / n_bins
 
-    # Handle edge case of very narrow ranges
-    if bin_width_left < 1e-10 || bin_width_right < 1e-10
-        # Fallback: simple proportion estimate
-        n_total = length(x)
-        f_hat = n / (n_total * h)  # crude density
-        return (f_hat, n)
+    # A side whose observations all lie on the cutoff has no density
+    if range_left <= 0 || range_right <= 0
+        return (T(NaN), count(<(cutoff), x)), (T(NaN), count(>=(cutoff), x))
     end
 
     # Compute bin centers and counts
@@ -337,12 +344,13 @@ function estimate_density_at_boundary(
     centers_left = [x_min + (i - 0.5) * bin_width_left for i in 1:n_bins]
     centers_right = [cutoff + (i - 0.5) * bin_width_right for i in 1:n_bins]
 
-    # Normalize to densities
+    # Densities of the whole sample. Dividing by each side's own count instead would report a
+    # jump whenever the two sides have unequal numbers of observations.
     n_left = sum(counts_left)
     n_right = sum(counts_right)
 
-    density_left = counts_left ./ (n_left * bin_width_left)
-    density_right = counts_right ./ (n_right * bin_width_right)
+    density_left = counts_left ./ (n * bin_width_left)
+    density_right = counts_right ./ (n * bin_width_right)
 
     # Fit local polynomial to log densities with kernel weights
     function fit_boundary_density(centers, density, cutoff, h, kernel)
@@ -359,12 +367,13 @@ function estimate_density_at_boundary(
         end
 
         # Only use bins with positive weight and positive density
-        valid = (w .> 0) .& (density .> 1e-10)
+        valid = (w .> 0) .& (density .> 0)
         n_valid = sum(valid)
 
         if n_valid == 0
-            # No bins with positive weight near cutoff
-            return mean(density[density .> 1e-10])
+            # The bandwidth is narrower than half a bin: use the bin next to the cutoff
+            occupied = findall(density .> 0)
+            return density[occupied[argmin(abs.(centers[occupied] .- cutoff))]]
         end
 
         log_dens = log.(density[valid])
@@ -417,46 +426,46 @@ end
 # =============================================================================
 
 """
-    histogram_extrapolation_variance(n_L, n_R, h_L, h_R, n_bins, kernel) -> Float64
+    histogram_extrapolation_variance(n, h_L, h_R, f_L, f_R, kernel) -> Float64
 
 Variance estimator for histogram-based polynomial extrapolation.
 
-The variance of θ = log(f_R / f_L) depends on:
-1. Base CJM variance: C_K * (1/(n_L*h_L) + 1/(n_R*h_R))
-2. Histogram discretization inflation
-3. Polynomial extrapolation amplification
+The variance of θ = log(f_R / f_L) is a constant times (1/h_L + 1/h_R) / (n*f), where f is the
+density at the cutoff. Without f, the p-value would depend on the unit in which the running
+variable is measured. Under H₀ both sides have the same f, so it is estimated by the mean of f_L
+and f_R. An almost empty side would otherwise make the variance explode.
 
-We use an empirically-calibrated formula that accounts for these factors.
-Calibration based on simulation with n=500, uniform data, 20 bins, various bandwidths.
+The constant is C_K times an empirically calibrated correction for the histogram and for the
+extrapolation from a few bins. It was calibrated on uniform data over [-5, 5] with the automatic
+bandwidth. At the 5% level, the test rejects 0 to 19% of simulated samples without manipulation,
+depending on the case: uniform, normal and exponential densities, cutoffs at the deciles, n = 300
+to 4000. With n = 20000 it rejects up to 28% of the exponential samples. A bandwidth of your own
+makes it worse: with bandwidths from 0.1 to 20 and cutoffs near the median (the standard deviations
+are 1 to 3), it rejects 0 to 74%.
 
-The correction factor accounts for:
-- Using histogram bins instead of raw data (~4x variance inflation)
-- Linear extrapolation from 2-3 bins to boundary (~2x)
-- Total: ~8x variance inflation over simple CJM
+It rejects smooth densities with a long tail, because the bins reach to the most extreme
+observation: 60% of lognormal samples with n = 4000 and the cutoff at 1. It is not meant for a
+discrete running variable, whose bins between two possible values stay empty.
 
 Note: This is a practical approximation. For rigorous analysis, use lpdensity R package
 which implements exact CJM (2020) boundary density estimators.
 """
 function histogram_extrapolation_variance(
-    n_L::Int,
-    n_R::Int,
+    n::Int,
     h_L::T,
     h_R::T,
-    n_bins::Int,
+    f_L::T,
+    f_R::T,
     kernel::Symbol
 ) where {T<:Real}
     C_K = cjm_kernel_constant(kernel)
 
-    # Base CJM variance
-    var_base = C_K * (1 / (n_L * h_L) + 1 / (n_R * h_R))
+    f = (f_L + f_R) / 2
+    var_base = C_K / (n * f) * (1 / h_L + 1 / h_R)
 
-    # Correction for histogram discretization and extrapolation
-    # Empirically calibrated: factor of ~36 (SD inflation of ~6x)
-    # This accounts for:
-    # - Histogram binning reduces effective sample size by factor ~n_bins
-    # - Linear extrapolation from few bins amplifies variance
-    # - Boundary effects (one-sided estimation)
-    correction_factor = 36.0
+    # The earlier formula had the factor 36 and no density. On the calibration data both agree,
+    # because the density is 0.2 within each side there, and 36 * 0.2 = 7.2.
+    correction_factor = 7.2
 
     return correction_factor * var_base
 end
@@ -500,9 +509,9 @@ function solve(problem::McCraryProblem{T,P}, estimator::McCraryDensityTest) wher
 
     # Bandwidth selection
     if isnothing(problem.bandwidth)
-        # Separate bandwidths for each side
-        h_left = rot_bandwidth(x_left)
-        h_right = rot_bandwidth(x_right)
+        # Separate bandwidths for each side. A side with a single value has no spread of its own
+        # and takes that of the whole sample.
+        h_left, h_right = (rot_bandwidth(allequal(s) ? x : s) for s in (x_left, x_right))
         h = (h_left + h_right) / 2  # Report average
     else
         h = problem.bandwidth
@@ -528,9 +537,12 @@ function solve(problem::McCraryProblem{T,P}, estimator::McCraryDensityTest) wher
     # Log density difference
     theta = log(f_right) - log(f_left)
 
-    # Variance with empirical correction for histogram extrapolation
+    # Variance with empirical correction for histogram extrapolation. A side that is shorter than
+    # the bandwidth only has data over its own length.
+    h_left = min(h_left, cutoff - minimum(x_left))
+    h_right = min(h_right, maximum(x_right) - cutoff)
     var_theta = histogram_extrapolation_variance(
-        n_left, n_right, T(h_left), T(h_right), n_bins, kernel
+        n_left + n_right, T(h_left), T(h_right), T(f_left), T(f_right), kernel
     )
     se = sqrt(var_theta)
 

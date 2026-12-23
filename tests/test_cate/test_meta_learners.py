@@ -135,7 +135,7 @@ class TestTLearnerKnownAnswer:
         assert result["ate_se"] > 0
 
 
-class TestMetaLearnerComparison:
+class TestSAndTLearnerComparison:
     """Comparative tests between S-learner and T-learner."""
 
     def test_both_recover_ate_constant_effect(self, constant_effect_data):

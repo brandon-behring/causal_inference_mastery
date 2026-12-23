@@ -10,14 +10,13 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
 from typing import Dict, Any, Tuple, Union, Optional, TypedDict
 
-from src.causal_inference.utils.validation import (
+from ..utils.validation import (
     validate_arrays_same_length,
     validate_finite,
     validate_binary,
     validate_not_empty,
     validate_has_variation,
 )
-
 from .propensity_helpers import (
     fit_logistic_model,
     check_separation,

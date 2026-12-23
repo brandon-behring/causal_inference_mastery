@@ -60,7 +60,8 @@ def count_method_families(src_dir: Path) -> list:
     ci_dir = src_dir / "causal_inference"
     if ci_dir.exists():
         for item in sorted(ci_dir.iterdir()):
-            if item.is_dir() and not item.name.startswith("_"):
+            # utils holds shared code, not a method family
+            if item.is_dir() and not item.name.startswith("_") and item.name != "utils":
                 # Check if it has actual implementation files
                 py_files = list(item.glob("*.py"))
                 if py_files and not all(f.name == "__init__.py" for f in py_files):
@@ -118,6 +119,7 @@ def main():
     julia_src_lines = count_source_lines(julia_src, ".jl")
     method_families = count_method_families(src_dir)
     current_session = get_current_session(current_work)
+    session_line = f"**Session**: {current_session}\n" if current_session else ""
 
     # Pytest collection check
     print("Running pytest collection check...", flush=True)
@@ -129,8 +131,7 @@ def main():
     report = f"""# Repository Metrics
 
 **Generated**: {timestamp}
-**Session**: {current_session}
-**Generator**: `scripts/update_metrics.py`
+{session_line}**Generator**: `scripts/update_metrics.py`
 
 ---
 

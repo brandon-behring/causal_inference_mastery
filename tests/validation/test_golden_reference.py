@@ -832,17 +832,14 @@ class TestGoldenReferenceBunching:
             data=income,
             kink_point=kink_point,
             bunching_width=bunching_width,
-            n_bins=60,
-            t1_rate=0.25,
-            t2_rate=0.35,
-            n_bootstrap=50,
+            n_bins=50,
             random_state=42,
         )
 
-        # BunchingResult is a dataclass, use attribute access
-        assert np.isclose(result.excess_mass, expected["excess_mass"], rtol=0.2), (
-            f"Bunching excess mass mismatch: got {result.excess_mass}, expected {expected['excess_mass']}"
-        )
+        for key in ("excess_mass", "excess_mass_se"):
+            assert np.isclose(result[key], expected[key], rtol=1e-6), (
+                f"Bunching {key} mismatch: got {result[key]}, expected {expected[key]}"
+            )
 
 
 class TestGoldenReferenceShiftShare:
@@ -878,7 +875,7 @@ class TestGoldenReferenceDTR:
 
     def test_q_learning(self, golden_results):
         """Test Q-learning matches golden reference."""
-        from src.causal_inference.dtr import q_learning
+        from src.causal_inference.dtr import DTRData, q_learning
 
         if "dtr_two_stage" not in golden_results:
             pytest.skip("DTR golden reference not available")
@@ -894,16 +891,12 @@ class TestGoldenReferenceDTR:
         Y1 = np.array(data["Y1"])
         Y2 = np.array(data["Y2"])
 
-        result = q_learning(
-            covariates=[X1, X2],
-            treatments=[A1, A2],
-            outcomes=[Y1, Y2],
-        )
+        result = q_learning(DTRData(outcomes=[Y1, Y2], treatments=[A1, A2], covariates=[X1, X2]))
 
-        # Q-learning returns dict with 'value_estimate'
-        assert np.isclose(result["value_estimate"], expected["value_estimate"], rtol=0.15), (
-            f"Q-learning value estimate mismatch"
-        )
+        for key in ("value_estimate", "value_se"):
+            assert np.isclose(getattr(result, key), expected[key], rtol=1e-6), (
+                f"Q-learning {key} mismatch: got {getattr(result, key)}, expected {expected[key]}"
+            )
 
 
 class TestGoldenReferenceDynamicDML:
@@ -924,13 +917,12 @@ class TestGoldenReferenceDynamicDML:
         states = np.array(data["states"])  # covariates stored as 'states'
 
         result = dynamic_dml(
-            outcome=outcome,
-            treatment=treatment,
+            outcomes=outcome,
+            treatments=treatment,
             states=states,
             max_lag=expected["max_lag"],
         )
 
-        # Dynamic DML returns theta (treatment effect)
-        assert np.isclose(result["theta"], expected["theta"], rtol=0.2), (
-            f"Dynamic DML theta mismatch: got {result['theta']}, expected {expected['theta']}"
-        )
+        # One effect per lag: 0, 1, ..., max_lag
+        np.testing.assert_allclose(result.theta, expected["theta"], rtol=1e-6)
+        np.testing.assert_allclose(result.theta_se, expected["theta_se"], rtol=1e-6)

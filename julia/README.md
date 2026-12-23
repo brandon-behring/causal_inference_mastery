@@ -2,7 +2,6 @@
 
 **Production-quality causal inference estimators for Julia**
 
-[![Tests](https://img.shields.io/badge/tests-460%2F460%20passing-brightgreen)](test/)
 [![Phase](https://img.shields.io/badge/phase-2%20complete-blue)]()
 [![Julia](https://img.shields.io/badge/julia-1.9%2B-purple)](https://julialang.org/)
 
@@ -16,7 +15,7 @@ CausalEstimators.jl implements state-of-the-art causal inference methods followi
 - **Immutable data structures** - Problems and solutions are immutable for reproducibility
 - **Fail fast** - Input validation at construction, never fail silently
 - **Type stable** - 100% type-stable for performance (8-98x faster than Python)
-- **Comprehensive testing** - 460 tests with cross-language validation (rtol < 1e-10)
+- **Comprehensive testing** - Unit, adversarial and Monte Carlo tests, and comparisons with the Python implementation
 - **SciML integration** - Universal `solve(problem, estimator)` interface
 
 ---
@@ -173,18 +172,14 @@ end
 
 ## Testing
 
-**Test Suite**: 460 tests (100% passing)
+Run one folder at a time:
 
-```julia
-using Pkg
-Pkg.test("CausalEstimators")
+```bash
+cd julia/test/rct && julia --project=../.. -e 'include("test_simple_ate.jl")'   # one file
+cd julia/test/rdd && julia --project=../.. runtests.jl                          # a folder with a runner
 ```
 
-**Test Breakdown**:
-- Foundation (Phase 0): 27 tests
-- RCT estimators (Phase 1): 199 tests
-- PSM estimators (Phase 2): 214 tests
-- Cross-language validation: 46 tests (vs Python, rtol < 1e-10)
+**State** (December 2026): of 62 runs, one for each folder with a `runtests.jl` and one for each other test file, 50 pass. [#14](https://github.com/brandon-behring/causal_inference_mastery/issues/14) lists the failures. `Pkg.test("CausalEstimators")` stops at the first of them.
 
 **Coverage**: ~95% for core estimators, 100% for error handling
 
@@ -296,12 +291,10 @@ Is this a randomized experiment (RCT)?
 
 ## Cross-Language Validation
 
-**Golden Reference Tests**: 46 tests comparing Julia vs Python implementations
+State in December 2026, for SimpleATE, StratifiedATE, RegressionATE, PermutationTest and IPWATE ([#14](https://github.com/brandon-behring/causal_inference_mastery/issues/14)):
 
-- **Tolerance**: rtol < 1e-10 (matches Python to 10 decimal places)
-- **Estimators validated**: SimpleATE, StratifiedATE, RegressionATE, PermutationTest, IPWATE
-- **Python libraries**: `statsmodels`, `scipy.stats`
-- **All tests passing**: 46/46 (100%)
+- **At run time** (`test/validation/test_pycall_*.jl`, relative tolerance 1e-10): the estimates agree. The confidence intervals of StratifiedATE, RegressionATE and IPWATE differ in small samples, because Julia uses the normal and Python the t distribution. The p-values of PermutationTest differ, because only Python counts the observed assignment.
+- **Against saved Python results** (`test/rct/test_golden_reference.jl`): does not load.
 
 ---
 

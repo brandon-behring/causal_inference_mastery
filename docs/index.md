@@ -1,8 +1,8 @@
 # Causal Inference Mastery
 
-**Rigorous causal inference implementation in Python and Julia — 26 method families, 98K+ lines, 6-layer validation.**
+**Rigorous causal inference implementation in Python and Julia — 25 method families, 97K+ lines, 6-layer validation.**
 
-A research-grade library covering the full spectrum of causal inference methods, from randomized experiments to causal discovery. Every estimator is validated against known answers, Monte Carlo simulations, cross-language parity (Python ↔ Julia), and R triangulation.
+A research-grade library covering the full spectrum of causal inference methods, from randomized experiments to causal discovery. Its tests compare the estimators with known answers, Monte Carlo simulations, the Julia implementations and R; {doc}`validation` gives the state of each layer.
 
 ## At a Glance
 
@@ -23,24 +23,37 @@ RCT, DiD, IV, RDD, SCM, CATE, time series, Bayesian, and more.
 Known-answer → Adversarial → Monte Carlo → Cross-language → R triangulation → Golden reference.
 :::
 
-:::{grid-item-card} 98K+ Lines
+:::{grid-item-card} 97K+ Lines
 :link: architecture
 :link-type: doc
 
-54K Python + 44K Julia, 3,854 test functions, 90%+ coverage, 0 known bugs.
+54K Python + 44K Julia, 4,223 test functions, 84%+ coverage.
 :::
 ::::
 
 ## Quick Example
 
-```python
-from causal_inference.did import DiDEstimator
+**Classic 2x2 Difference-in-Differences**
 
-# Classic 2x2 Difference-in-Differences
-estimator = DiDEstimator()
-result = estimator.fit(data, outcome="y", treatment="treated", time="post")
-print(f"ATE: {result.ate:.2f}, SE: {result.se:.3f}, p: {result.p_value:.4f}")
-# ATE: 2.00, SE: 0.354, p: 0.0001
+```python
+import numpy as np
+from causal_inference.did import did_2x2
+
+# 100 units, each observed before and after. Half of them are treated; the true effect is 2.
+rng = np.random.default_rng(0)
+unit = np.repeat(np.arange(100), 2)
+post = np.tile([0, 1], 100)
+treated = (unit < 50).astype(int)
+y = 5 + post + 2 * treated * post + rng.normal(size=100)[unit] + rng.normal(size=200)
+
+result = did_2x2(y, treated, post, unit)
+print(f"Effect: {result['estimate']:.2f}")
+print(f"95% interval: {result['ci_lower']:.2f} to {result['ci_upper']:.2f}")
+```
+
+```text
+Effect: 1.73
+95% interval: 1.18 to 2.28
 ```
 
 ## Method Families

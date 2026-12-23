@@ -51,7 +51,9 @@ The coefficient β is the 2SLS estimate of the treatment effect.
 ```
 V_robust = (X̂'X̂)^(-1) X̂'ΩX̂ (X̂'X̂)^(-1)
 ```
-where Ω = diag(û²) and û are second-stage residuals.
+where Ω = diag(û²) and û = Y - β̂₀ - β̂D - X'δ̂ are the residuals of the structural equation,
+with the observed D. (The residuals of the second-stage regression contain D̂ instead of D, and
+give wrong standard errors.)
 
 **Non-robust**: Homoskedastic (classical):
 ```
@@ -166,27 +168,6 @@ function solve(problem::IVProblem{T,P}, estimator::TSLS) where {T<:Real,P<:Named
     p = isnothing(X) ? 0 : size(X, 2)
 
     # ========================================================================
-    # Stage 1: First-Stage Regression
-    # ========================================================================
-
-    # Build first-stage regressor matrix: [1 Z X]
-    if isnothing(X)
-        X_fs = hcat(ones(T, n), Z)
-    else
-        X_fs = hcat(ones(T, n), Z, X)
-    end
-
-    # First-stage: D ~ 1 + Z + X
-    # β_fs = (X_fs'X_fs)^(-1) X_fs'D
-    β_fs = (X_fs' * X_fs) \ (X_fs' * d)
-
-    # Fitted values: D̂ = X_fs * β_fs
-    d_fitted = X_fs * β_fs
-
-    # First-stage residuals
-    ε_fs = d - d_fitted
-
-    # ========================================================================
     # Weak IV Diagnostics
     # ========================================================================
 
@@ -200,88 +181,44 @@ function solve(problem::IVProblem{T,P}, estimator::TSLS) where {T<:Real,P<:Named
     is_weak, weak_warning = weak_iv_warning(fstat, cd_stat, K)
 
     # ========================================================================
-    # Stage 2: Second-Stage Regression
+    # The Two Stages
     # ========================================================================
 
-    # Build second-stage regressor matrix: [1 D̂ X]
-    if isnothing(X)
-        X_ss = hcat(ones(T, n), d_fitted)
-    else
-        X_ss = hcat(ones(T, n), d_fitted, X)
-    end
+    # Partial out the constant and the covariates. Both stages then give the same β as with the
+    # design matrices [1 Z X] and [1 D̂ X], also if X has redundant columns or a large mean.
+    partial_out, instruments, df = _iv_projections(Z, X)
+    ỹ, d̃ = partial_out(y), partial_out(d)
 
-    # Second-stage: Y ~ 1 + D̂ + X
-    # β_ss = (X_ss'X_ss)^(-1) X_ss'Y
-    β_ss = (X_ss' * X_ss) \ (X_ss' * y)
+    # Stage 1: D̂ is the projection of D onto the instruments
+    d̂ = instruments * (instruments' * d̃)
 
-    # 2SLS estimate is coefficient on D̂ (second column, after intercept)
-    β_tsls = β_ss[2]
+    # Stage 2: regress Y on D̂
+    bread = 1 / sum(abs2, d̂)
+    β_tsls = bread * dot(d̂, ỹ)
 
-    # Second-stage fitted values and residuals
-    y_fitted = X_ss * β_ss
-    u_ss = y - y_fitted
+    # Residuals of the structural equation, with the observed D. The residuals of the
+    # second-stage regression contain D̂ instead, which adds β(D - D̂) to the error.
+    u = ỹ - β_tsls * d̃
 
     # ========================================================================
     # Standard Errors
     # ========================================================================
 
     if estimator.robust
-        # Heteroskedasticity-robust standard errors (White 1980)
-        # Need to adjust for use of fitted D̂ instead of actual D
-
-        # Correct second-stage design matrix: [1 Z X] (instruments, not D̂)
-        if isnothing(X)
-            X_iv = hcat(ones(T, n), Z)
-        else
-            X_iv = hcat(ones(T, n), Z, X)
-        end
-
-        # Projection matrix: P_Z = X_iv (X_iv'X_iv)^(-1) X_iv'
-        P_Z = X_iv * ((X_iv' * X_iv) \ X_iv')
-
-        # Project second-stage regressors onto instruments
-        if isnothing(X)
-            X_proj = hcat(ones(T, n), d_fitted)
-        else
-            X_proj = hcat(ones(T, n), d_fitted, X)
-        end
-
-        # Robust variance matrix: V = (X̂'X̂)^(-1) X̂'ΩX̂ (X̂'X̂)^(-1)
-        # where Ω = diag(u²) and X̂ = P_Z * X_proj
-
-        # Meat of sandwich: X̂'ΩX̂
-        Omega = Diagonal(u_ss .^ 2)
-        meat = X_proj' * Omega * X_proj
-
-        # Bread of sandwich: (X̂'X̂)^(-1)
-        bread_inv = X_proj' * X_proj
-        bread = inv(bread_inv)
-
-        # Sandwich: V = bread * meat * bread
-        V = bread * meat * bread
-
-        # Standard error for treatment effect (2nd parameter, after intercept)
-        se_tsls = sqrt(V[2, 2])
-
+        # Heteroskedasticity-robust (White 1980): V = (D̂'D̂)^(-1) D̂' diag(u²) D̂ (D̂'D̂)^(-1)
+        V = bread^2 * sum(abs2, d̂ .* u)
     else
-        # Classical homoskedastic standard errors
-        # σ² = u'u / (n - k)
-        k_ss = size(X_ss, 2)  # Number of second-stage regressors
-        σ_sq = sum(u_ss .^ 2) / (n - k_ss)
-
-        # V = σ² (X_ss'X_ss)^(-1)
-        V = σ_sq * inv(X_ss' * X_ss)
-
-        # Standard error for treatment effect
-        se_tsls = sqrt(V[2, 2])
+        # Classical: V = σ² (D̂'D̂)^(-1), where σ² = u'u / (n - rank(X) - 2)
+        V = bread * sum(abs2, u) / (df + K - 1)
     end
+    se_tsls = sqrt(V)
 
     # ========================================================================
     # Inference
     # ========================================================================
 
     # Critical value for (1-α)% CI
-    z_crit = T(quantile(Normal(0, 1), 1 - alpha / 2))
+    z_crit = quantile(Normal(0, 1), 1 - alpha / 2)
 
     # Confidence interval
     ci_lower = β_tsls - z_crit * se_tsls
@@ -289,50 +226,28 @@ function solve(problem::IVProblem{T,P}, estimator::TSLS) where {T<:Real,P<:Named
 
     # P-value for H₀: β = 0
     z_stat = β_tsls / se_tsls
-    p_value = T(2 * (1 - cdf(Normal(0, 1), abs(z_stat))))
+    p_value = 2 * (1 - cdf(Normal(0, 1), abs(z_stat)))
 
     # ========================================================================
     # Overidentification Test (if K > L=1)
     # ========================================================================
 
-    overid_pvalue = if K > 1
-        # Sargan test statistic: nR² from regression of û on Z
-        if isnothing(X)
-            Z_overid = Z
-        else
-            Z_overid = hcat(Z, X)
-        end
-
-        # Add intercept
-        Z_overid = hcat(ones(T, n), Z_overid)
-
-        # Regress second-stage residuals on instruments
-        β_overid = (Z_overid' * Z_overid) \ (Z_overid' * u_ss)
-        u_overid = u_ss - Z_overid * β_overid
-
-        # R² from this regression
-        TSS = sum((u_ss .- mean(u_ss)) .^ 2)
-        RSS = sum(u_overid .^ 2)
-        R_sq = 1 - RSS / TSS
-
-        # Sargan statistic: nR² ~ χ²(K - L)
-        sargan_stat = n * R_sq
-        df_overid = K - 1  # K instruments - L=1 endogenous variables
-
-        # P-value from chi-squared distribution
-        1 - cdf(Chisq(df_overid), sargan_stat)
-    else
-        # Exactly identified (K = L = 1): no overidentification test
-        nothing
-    end
+    # Exactly identified (K = L = 1): no overidentification test
+    overid_pvalue = K > 1 ? _sargan_pvalue(u, instruments) : nothing
 
     # ========================================================================
     # Diagnostics
     # ========================================================================
 
+    # Coefficients of [1 Z X] in the first stage, and of [1 D̂ X] in the second
+    covariates = isnothing(X) ? zeros(n, 0) : X
+    level = _rounding_level(T)
+    β_fs, se_fs = _least_squares(hcat(Z, covariates), d, level)
+    β_ss, _ = _least_squares(hcat(d - (d̃ - d̂), covariates), y, level)
+
     diagnostics = (
         first_stage_coef=β_fs[2:(1+K)],  # Coefficients on instruments (excluding intercept)
-        first_stage_se=sqrt.(diag(inv(X_fs' * X_fs) * sum(ε_fs .^ 2) / (n - size(X_fs, 2)))),
+        first_stage_se=se_fs,
         cragg_donald=cd_stat,
         robust_se=estimator.robust,
         second_stage_coef=β_ss,
@@ -344,7 +259,7 @@ function solve(problem::IVProblem{T,P}, estimator::TSLS) where {T<:Real,P<:Named
     # Return Solution
     # ========================================================================
 
-    return IVSolution(
+    return IVSolution{T}(
         β_tsls,
         se_tsls,
         ci_lower,
@@ -360,4 +275,31 @@ function solve(problem::IVProblem{T,P}, estimator::TSLS) where {T<:Real,P<:Named
         alpha,
         diagnostics,
     )
+end
+
+
+"""
+    _least_squares(A, b, level) -> (coefficients, standard errors)
+
+Least-squares coefficients of `b` on a constant and the columns of `A`, in that order, with
+classical standard errors. Of columns that are redundant at the rounding level `level`, as many as
+necessary are left out: their coefficients and standard errors are 0.
+"""
+function _least_squares(A, b, level)
+    n, p = size(A)
+    # With centered columns, a large mean does not cost digits
+    means = mean(A, dims=1)
+    Q, R, columns = _pivoted_qr(A .- means, A, level)
+    R_inverse = inv(UpperTriangular(R))
+
+    centered = b .- mean(b)
+    loadings = Q' * centered
+    σ = norm(centered - Q * loadings) / sqrt(n - length(columns) - 1)
+
+    slopes, slopes_se = zeros(p), zeros(p)
+    slopes[columns] = R_inverse * loadings
+    slopes_se[columns] = σ .* norm.(eachrow(R_inverse))
+    intercept = mean(b) - dot(means, slopes)
+    intercept_se = σ * sqrt(1 / n + sum(abs2, means[:, columns] * R_inverse))
+    return [intercept; slopes], [intercept_se; slopes_se]
 end

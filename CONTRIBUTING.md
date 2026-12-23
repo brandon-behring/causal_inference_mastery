@@ -28,9 +28,8 @@ julia --project test/runtests.jl
 ## Code Style
 
 ### Python
-- **Formatter**: Black with 100-character line length
-- **Linter**: Ruff
-- **Type checking**: mypy (strict mode)
+- **Formatter and linter**: Ruff, 100 characters per line (`pre-commit run ruff-format --all-files`, `pre-commit run ruff-check --all-files`)
+- **Type checking**: mypy (strict mode), on request: `pre-commit run mypy --hook-stage manual --all-files`. `src/` does not pass it yet.
 - **Docstrings**: NumPy style for all public functions
 
 ### Julia

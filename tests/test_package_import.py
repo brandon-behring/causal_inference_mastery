@@ -9,6 +9,11 @@ Success criteria:
 - Key functions accessible
 """
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 
@@ -192,3 +197,34 @@ class TestTopLevelConvenienceImports:
         missing = [name for name in expected_exports if not hasattr(causal_inference, name)]
         if missing:
             pytest.skip(f"Top-level exports not yet configured: {missing}")
+
+
+class TestImportsOutsideTheRepository:
+    """An installed package is used from any folder, where no module `src` exists."""
+
+    def test_every_module(self, tmp_path):
+        """Every module can be imported, except those whose optional dependency is missing."""
+        source = Path(__file__).parents[1] / "src"
+        script = """
+import importlib, pkgutil
+import causal_inference
+
+failures = []
+for module in pkgutil.walk_packages(causal_inference.__path__, "causal_inference."):
+    try:
+        importlib.import_module(module.name)
+    except ImportError as error:
+        if error.name not in ("torch", "pymc", "arviz"):
+            failures.append(f"{module.name}: {error}")
+print("\\n".join(failures))
+"""
+        result = subprocess.run(
+            [sys.executable, "-W", "ignore", "-c", script],
+            cwd=tmp_path,
+            env={**os.environ, "PYTHONPATH": str(source)},
+            capture_output=True,
+            text=True,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == ""

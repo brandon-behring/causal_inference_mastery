@@ -114,13 +114,19 @@ def benchmark_shift_share_iv(
         seed=seed,
     )
 
+    # The estimator takes one shock per share column. With several periods, each
+    # (industry, period) pair is a column, and a region is exposed to it only in that period.
+    shares = np.kron(data["shares"], np.eye(n_periods))
+    shocks = data["national_shocks"].ravel()
+
     def run_shift_share():
         return shift_share_iv(
-            outcome=data["outcome"],
-            endogenous=data["endogenous"],
-            shares=data["shares"],
-            shocks=data["national_shocks"],
-            cluster_id=data["region_id"],
+            Y=data["outcome"],
+            D=data["endogenous"],
+            shares=shares,
+            shocks=shocks,
+            clusters=data["region_id"],
+            inference="clustered",
         )
 
     return benchmark_method(

@@ -53,7 +53,7 @@ References
 Examples
 --------
 >>> import numpy as np
->>> from src.causal_inference.principal_stratification import cace_2sls
+>>> from causal_inference.principal_stratification import cace_2sls
 >>> # Generate data with 70% compliers
 >>> np.random.seed(42)
 >>> n = 1000

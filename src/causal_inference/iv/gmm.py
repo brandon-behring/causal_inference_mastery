@@ -228,7 +228,7 @@ class GMM:
         self.ci_ = np.column_stack([ci_lower, ci_upper])
 
         # Hansen J-test
-        self.j_statistic_, self.j_pvalue_, self.j_df_ = self._hansen_j_test(residuals, Z, W)
+        self.j_statistic_, self.j_pvalue_, self.j_df_ = self._hansen_j_test(residuals, ZX, W)
 
         return self
 
@@ -260,7 +260,8 @@ class GMM:
         # Residuals: û = Y - DX @ θ = Y - D'β - X'γ
         residuals = Y - DX @ coef
 
-        return coef, residuals, W
+        # With the error variance in W, J is Sargan's statistic. It changes neither θ nor the SEs.
+        return coef, residuals, W / np.mean(residuals**2)
 
     def _two_step_gmm(
         self, Y: np.ndarray, DX: np.ndarray, ZX: np.ndarray
@@ -301,12 +302,12 @@ class GMM:
         return coef, residuals, W
 
     def _hansen_j_test(
-        self, residuals: np.ndarray, Z: np.ndarray, W: np.ndarray
+        self, residuals: np.ndarray, ZX: np.ndarray, W: np.ndarray
     ) -> Tuple[float, float, int]:
         """
         Compute Hansen J-test for overidentifying restrictions.
 
-        J = n * g'Wg where g = (1/n)Z'û
+        J = n * g'Wg where g = (1/n)ZX'û and ZX holds the instruments, the constant and the controls
 
         Under H₀ (all moment conditions valid): J ~ χ²(q - p)
         """
@@ -321,13 +322,12 @@ class GMM:
         if df == 0:
             return 0.0, 1.0, 0
 
-        # Moment conditions: g = (1/n)Z'û
-        g = Z.T @ residuals / n
+        # Moment conditions: g = (1/n)ZX'û. With the optimal W, those of the constant and the
+        # controls are not zero.
+        g = ZX.T @ residuals / n
 
         # J-statistic: J = n * g'Wg
-        # W includes both Z and X, so we need just Z part
-        W_Z = W[: Z.shape[1], : Z.shape[1]]
-        j_stat = n * (g.T @ W_Z @ g)
+        j_stat = n * (g.T @ W @ g)
 
         # P-value from chi-squared distribution
         p_value = 1 - stats.chi2.cdf(j_stat, df=df)

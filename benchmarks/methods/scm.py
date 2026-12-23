@@ -7,6 +7,8 @@ Methods benchmarked:
 
 from __future__ import annotations
 
+import numpy as np
+
 from benchmarks.dgp import generate_scm_data
 from benchmarks.utils import BenchmarkResult, benchmark_method
 
@@ -54,11 +56,16 @@ def benchmark_synthetic_control(
     # SCM expects panel matrix with treated unit first
     outcomes = data["outcomes"]
 
+    # One treated unit, the first row of the matrix
+    treatment = np.zeros(n_control + 1, dtype=int)
+    treatment[0] = 1
+
     def run_synthetic_control():
         return synthetic_control(
             outcomes=outcomes,
+            treatment=treatment,
             treatment_period=treatment_period,
-            n_placebo=0,  # Skip inference for speed
+            inference="none",  # Skip inference for speed
         )
 
     return benchmark_method(
@@ -115,9 +122,14 @@ def benchmark_synthetic_control_inference(
 
     outcomes = data["outcomes"]
 
+    # One treated unit, the first row of the matrix
+    treatment = np.zeros(n_control + 1, dtype=int)
+    treatment[0] = 1
+
     def run_with_inference():
         return synthetic_control(
             outcomes=outcomes,
+            treatment=treatment,
             treatment_period=treatment_period,
             n_placebo=n_placebo,
         )
@@ -174,9 +186,14 @@ def benchmark_augmented_scm(
 
     outcomes = data["outcomes"]
 
+    # One treated unit, the first row of the matrix
+    treatment = np.zeros(n_control + 1, dtype=int)
+    treatment[0] = 1
+
     def run_ascm():
         return augmented_synthetic_control(
             outcomes=outcomes,
+            treatment=treatment,
             treatment_period=treatment_period,
         )
 
