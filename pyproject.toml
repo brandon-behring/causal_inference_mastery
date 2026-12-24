@@ -62,7 +62,7 @@ dev = [
     "hypothesis>=6.82.0",        # Property-based testing
     "mypy>=1.7.0",
     "pre-commit>=3.5.0",
-    "ipython>=8.17.0",
+    "ipython>=8.18.1",
     "jupyter>=1.0.0",
     "jupyterlab>=4.0.0",
 ]
